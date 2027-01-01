@@ -1008,9 +1008,9 @@ mod manifest_tests {
             .build_configure
             .iter()
             .any(|arg| arg.starts_with("-DPORT_PGO_PROFILE=")
-                && arg.ends_with("pgo/performance-r20.profdata")));
+                && arg.ends_with("pgo/performance-r21.profdata")));
         assert!(
-            crate::util::any_match(&m.export_keep, "installer/pgo/performance-r20.profdata"),
+            crate::util::any_match(&m.export_keep, "installer/pgo/performance-r21.profdata"),
             "PGO profile must be published"
         );
     }

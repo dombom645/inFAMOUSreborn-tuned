@@ -49,7 +49,7 @@ static void n_2BA8B0(ppu_context* ctx)
     enum { MAXN = 2048 }; const uint32_t P = (uint32_t)ctx->gpr[3], K = rd32((uint32_t)ctx->gpr[2] - 0x7BC0), A = rd32(K - 0x7FF0), now = rd32(K - 0x7FD4);
     if (rd32(P + 0x10) > MAXN - 8) { func_002BA8B0(ctx); return; }
     alignas(16) static thread_local float X[MAXN], Y[MAXN], Z[MAXN], R[MAXN]; static thread_local uint32_t Q[MAXN]; int32_t n = -1; uint32_t mem = 0;
-    JFrame f(ctx, 0x160); ls_call(ctx, func_00362588, A);
+    JFrame f(ctx, 0x160); ls_call(ctx, func_00362588_nat, A);
     const int32_t todo = (int32_t)(rd32(P + 0x1C) + 2) / 3;
     for (int32_t t = 0; t < todo; t++) {
         const uint32_t o = rd32(P + 0x14);   /* the first in the row: to its end */
@@ -85,7 +85,7 @@ static void n_2BA8B0(ppu_context* ctx)
         }
         ls_call(ctx, func_001F2AC0, o, hit);
     }
-    ls_call(ctx, func_00361CE8, A, mem); ls_call(ctx, func_00362820, A);
+    ls_call(ctx, func_00361CE8, A, mem); ls_call(ctx, func_00362820_nat, A);
 }
 static void n_41AA70(ppu_context* ctx)
 {

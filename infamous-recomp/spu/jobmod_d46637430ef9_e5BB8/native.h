@@ -12,6 +12,7 @@
  * D466_CAP=<dir>:<every>:<count> writes each <every>-th call's registers and local store at the loop's entry and
  * exit (lifted loop) to <dir>/cap_NNN.bin for d466_bench.c.
  *
+ * ATOMIC 0x00009D00 nat_d466_add 0
  * INJECT 0x000069F0 D466_ENTER
  * INJECT 0x000072D8 D466_EXIT
  * INJECT_LABEL 0x000069F0 D466_ENTER_M
@@ -19,6 +20,8 @@
  */
 #pragma once
 #include "spu_native.h"
+#include "spu_native_add.h"
+SPU_NATIVE_ADD(nat_d466_add, 0x9D00)   /* the shared counters */
 #include "d466_loop.h"
 
 void jobmod_d46637430ef9_e5BB8_rc_spu_func_000072D8(spu_context* ctx);

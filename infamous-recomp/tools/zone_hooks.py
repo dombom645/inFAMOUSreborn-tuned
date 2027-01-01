@@ -91,6 +91,9 @@ if s[j - 15:j] != 'pair_log(ctx); ':
 # zone_load.cpp ps3_movref: the use count (+4) of the menu/TV movie objects is changed by the main thread and the movie loader
 # thread with a plain read, add, write; a lost add frees a movie that is still in a list (crash when buying an upgrade)
 MOV = ['002C1FB0', '002C3B08', '002C3CB0', '002C9B90', '002CA934', '002CA938']
+# the same count, changed by code every kind of object goes through: references held by scripts (TVs: take, give back, assign), the list of the
+# open movies (one leaves: all behind it move up, each with +1 and -1; one comes in) and the lists the functions above hand their movies to
+MOV_S = ['00296250', '00296700', '00296710', '002968D8', '0049A22C', '0049A230', '0049A3CC', '0049A3D0', '0049A5DC', '0049A5E0']
 REF = re.compile(r'(?P<r>ctx->gpr\[(\d+)\]) = vm_read32\((?P<a>ctx->gpr\[\d+\]) \+ (?P<o>0x[04])\);(?P<u>[^\n]*)\n'
                  r'(?P<m>(?:(?!\w+:)[^\n]*\n){0,1}?)\s*ctx->gpr\[\2\] = ctx->gpr\[\2\] \+ \(int64_t\)\((?P<d>-?1)\);\n'
                  r'(?P<n>(?:(?!\w+:)[^\n]*\n){0,4}?)\s*vm_write32\((?P=a) \+ 0x0, (?:\(uint32_t\))?ctx->gpr\[\2\]\);\n')
@@ -100,11 +103,12 @@ for n in range(5):
     if crlf: s = s.replace('\r\n', '\n')
     pos = 0
     for m in re.finditer(r'\nvoid func_([0-9A-F]{8})\(ppu_context\* ctx\) \{\n', s):
-        if not ('00184000' <= m[1] < '00189000' or m[1] in MOV): continue
-        j = s.index('\n}\n', m.end()); b, c = REF.subn(lambda x: '%s = ps3_movref((uint32_t)(%s + %s), %s);%s\n%s%s' % (x['r'], x['a'], x['o'], x['d'], x['u'], x['m'], x['n']), s[m.end():j])
+        if not ('00184000' <= m[1] < '00189000' or m[1] in MOV + MOV_S): continue
+        j = s.index('\n}\n', m.end()); b, c = REF.subn(lambda x: '%s = ps3_movref%s((uint32_t)(%s + %s), %s);%s\n%s%s' % (x['r'], '_script' if m[1] in MOV_S else '', x['a'], x['o'], x['d'], x['u'], x['m'], x['n']), s[m.end():j])
         if c: print(fn, m[1], 'movie counts', c); out += [s[pos:m.end()], b]; pos = j; k += c
     if k:
         s = ''.join(out) + s[pos:]
+        if 'ps3_movref_script(uint32_t' not in s: s = s.replace('#include "ppu_recomp.h"\n', '#include "ppu_recomp.h"\nextern "C" uint32_t ps3_movref_script(uint32_t ea, int d);   /* zone_load.cpp */\n', 1)
         if 'ps3_movref(uint32_t' not in s: s = s.replace('#include "ppu_recomp.h"\n', '#include "ppu_recomp.h"\nextern "C" uint32_t ps3_movref(uint32_t ea, int d);   /* zone_load.cpp */\n', 1)
         if crlf: s = s.replace('\n', '\r\n')
         open(fn, 'w', encoding='latin1', newline='').write(s)

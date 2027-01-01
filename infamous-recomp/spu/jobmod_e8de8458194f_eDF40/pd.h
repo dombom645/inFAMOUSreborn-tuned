@@ -2,7 +2,7 @@
  * object never moves: the material's commands as always, then the entry's number instead of the draw (ps3emu/ps3_statdraw.h).
  * What 0x9838 / 0xB2C8 would have computed the walker computes, with e8_pd_rows below: same operations, same bits. */
 #pragma once
-typedef struct { uint32_t on, depth, q_ok, sig, var, end, head, n, sten, last, pull, flags, words, item; uint8_t regs[40]; } e8_pd;   /* end: put position behind the open list, 0 = none; last: entry and pull of the draw before */
+typedef struct { uint32_t on, depth, q_ok, sig, var, end, head, n, sten, last, pull, flags, words, item, room; uint8_t regs[40]; } e8_pd;   /* end: put position behind the open list, 0 = none; last: entry and pull of the draw before */
 static __m128 s_pd_c0, s_pd_c1;          /* the module's constants at 0x121A0 and 0x12200 */
 
 /* ---- in the walker's and the renderer's threads, between sd_fp_job and sd_fp_back ---- */
@@ -103,6 +103,16 @@ D4_INL uint32_t e8_pd_entry(const e8_pd* s, uint32_t rec)
     const uint32_t i = __atomic_load_n(&t->idx, __ATOMIC_ACQUIRE);
     return i - 1u < PD_ENTS - 1u && t->sig == s->sig ? i : 0;
 }
+/* the same, and the triangles from the slot: they are the entry's (pd_add sets both), and the slot is at hand */
+D4_INL uint32_t e8_pd_entry3(const e8_pd* s, uint32_t rec, uint32_t* tri)
+{
+    if (!SD_IN_AREA(rec) || (rec & 15)) return 0;
+    const PdSlot* const t = pd_find(rec | s->var, 0);
+    if (!t) return 0;
+    const uint32_t i = __atomic_load_n(&t->idx, __ATOMIC_ACQUIRE);
+    if (i - 1u >= PD_ENTS - 1u || t->sig != s->sig) return 0;
+    *tri = t->tri; return i;
+}
 /* will the next item go this way? (its material may still change the answer: then its blocks are read without a prefetch) */
 D4_INL int e8_pd_soon(const e8_pd* s, uint32_t rec) { const uint32_t i = s->q_ok ? e8_pd_entry(s, rec) : 0; if (i) { const char* q = (const char*)&g_pd_ent[i]; for (int k = 0; k < 4; k++) _mm_prefetch(q + 64 * k, _MM_HINT_T0); } return i != 0; }
 /* behind a normal draw: ask for an entry */
@@ -126,9 +136,9 @@ D4_INL void e8_pd_head(uint8_t* p, const uint8_t* ls, uint32_t G, const e8_pd* s
     if (s->flags & PDF_EYE2) memcpy(p, ls + G + 0x100, 16);
 }
 static void sd_test_pd_put(const uint8_t* head, const uint8_t* item);
-D4_INL void e8_pd_put(spu_context* ctx, e8_pd* s, u128 vsp, u128 vB, uint32_t G, uint32_t D, uint32_t S, uint32_t C, uint32_t i)
+D4_INL void e8_pd_put3(spu_context* ctx, e8_pd* s, u128 vsp, u128 vB, uint32_t G, uint32_t D, uint32_t S, uint32_t C, uint32_t i, const uint32_t tri)
 {
-    uint8_t* ls = ctx->ls; const uint32_t B = vB._u32[0], tri = g_pd_ent[i].n / 3;
+    uint8_t* ls = ctx->ls; const uint32_t B = vB._u32[0];
     if (__builtin_expect(s->sten, 0)) {   /* the stencil reference, as 0x9838 */
         const uint32_t f = ls[D] & 7u;
         if (d4_r32(ls + S + 21692) != f) {
@@ -149,7 +159,7 @@ D4_INL void e8_pd_put(spu_context* ctx, e8_pd* s, u128 vsp, u128 vB, uint32_t G,
         if (!p) return;   /* as a draw whose block finds no room */
         ls = ctx->ls;
         e8_pd_head(p + 8, ls, G, s);
-        s->head = (uint32_t)(p - ls); s->n = 0; s->end = out.b.P - s->item;
+        s->head = (uint32_t)(p - ls); s->n = 0; s->room = 1; s->end = out.b.P - s->item;
     }
     uint8_t* const q = ls + s->end;
     if (s->depth) {
@@ -157,10 +167,12 @@ D4_INL void e8_pd_put(spu_context* ctx, e8_pd* s, u128 vsp, u128 vB, uint32_t G,
         if (s->last && ((v ^ s->last) & SD_PULL) && !memcmp(g_pd_ent[s->last & ~SD_PULL].m, g_pd_ent[i].m, 64)) v ^= SD_PULL;   /* 0xB2C8 sends no matrix when the draw before had the same one, so the pull of that draw stays */
         s->last = v; e8_w32(q, v);
     } else { e8_w32(q, i); memcpy(q + 4, ls + D, 4); memcpy(q + 8, ls + D + 0x14, 12); }
-    s->n++; s->end += s->item;
+    s->n++; s->end += s->item; s->room += sd_runs(tri);
+    { const uint32_t f = s->flags | (s->room < 4095u ? s->room : 4095u) << PD_ROOM_SH; uint8_t* const h = ls + s->head + 8 + PDH_FLAGS; h[0] = (uint8_t)(f >> 8); h[1] = (uint8_t)f; }
     if (__builtin_expect(s_sd_test == 2, 0)) sd_test_pd_put(ls + s->head + 8, q);
     e8_w64(ls + s->head, (s->words + (s->item >> 2) * s->n) << 18 | 0x40000100u, PD_LIST | s->n);
     e8_w32(ls + B + 8, s->end);
     e8_w32(ls + C + 8, d4_r32(ls + C + 8) + 1);
     e8_w32(ls + C + 20, d4_r32(ls + C + 20) + tri);
 }
+D4_INL void e8_pd_put(spu_context* ctx, e8_pd* s, u128 vsp, u128 vB, uint32_t G, uint32_t D, uint32_t S, uint32_t C, uint32_t i) { e8_pd_put3(ctx, s, vsp, vB, G, D, S, C, i, g_pd_ent[i].n / 3); }

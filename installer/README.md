@@ -1,6 +1,6 @@
 # infamous-installer
 
-Builds the inFamous (BCES00220 or BCUS98119) PC port from the player's **own** copy of the game. The game and its
+Builds the inFamous (BCES00220, BCES00591, BCES00609 or BCUS98119) PC port from the player's **own** copy of the game. The game and its
 data files are not in the repository; the patches quote parts of its translated code. The installer regenerates the
 game code from the player's dump, applies the port's patches, runs the performance passes, compiles it and writes a launcher.
 
@@ -17,7 +17,7 @@ cargo build --release
 
 You need:
 
-* **Your inFamous disc dump**: the folder that contains `PS3_GAME` (European release, BCES00220, or US release, BCUS98119).
+* **Your inFamous disc dump**: the folder that contains `PS3_GAME` (European release, BCES00220, BCES00591 or BCES00609, or US release, BCUS98119).
 * **Python 3.10+** from python.org, with "Add python.exe to PATH" ticked.
 * **Visual Studio Build Tools** (2022 or 2026) with the *Desktop development with C++* workload and the
   *C++ Clang Compiler for Windows* component.

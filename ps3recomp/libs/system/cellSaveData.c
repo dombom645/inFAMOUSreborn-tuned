@@ -912,6 +912,8 @@ static volatile long s_pick_done;                 /* counts finished ListSave2/L
 static int s_pick_save;   /* 1: chosen for saving, 0: for loading. A title may save before it loads: that must not go into the save picked for loading */
 void ps3_save_pick(const char* dir, int save) { memset(s_pick, 0, sizeof s_pick); s_pick_save = save; if (dir) strncpy(s_pick, dir, sizeof s_pick - 1); }
 long ps3_save_done(void) { return s_pick_done; }
+void ps3_save_folder(const char* dir, char* out, size_t cap) { build_save_path(out, cap, dir); }
+static int s_by_hand;   /* the save being written was chosen in that menu */
 
 /* The title's saves in no order: folder, time of the last save, sub title and details as the title wrote them. */
 int ps3_save_list(ps3_save_info* out, int max)
@@ -935,6 +937,10 @@ int ps3_save_list(ps3_save_info* out, int max)
             if (b) { *b = 0; snprintf(out[k].detail, sizeof out[k].detail, "%s", a + 8); }
         }
         if (HOST_STAT(p, &st) == 0) out[k].time = (long long)st.st_mtime;
+#ifdef _WIN32
+        { char q[1040]; WIN32_FIND_DATAA w; unsigned long long b = 0; build_save_path(q, sizeof q - 4, d[i].dirName); strcat(q, "\\*");   /* all its files */
+          const HANDLE h = FindFirstFileA(q, &w); if (h != INVALID_HANDLE_VALUE) { do if (!(w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) b += w.nFileSizeLow; while (FindNextFileA(h, &w)); FindClose(h); } out[k].kb = (unsigned)((b + 1023) / 1024); }
+#endif
         k++;
     }
     return k;
@@ -1134,6 +1140,9 @@ static s32 savedata_execute(const char* dirName, int is_save,
 
     printf("[cellSaveData] %s complete for '%s'\n",
            is_save ? "SAVE" : "LOAD", dirName);
+#ifdef _WIN32
+    { extern void rsx_saveshot_saved(const char* dir, int by_hand); rsx_saveshot_saved(is_save ? save_path : NULL, s_by_hand); }   /* its picture, rsx_saveshot.h */
+#endif
     return CELL_OK;
 }
 
@@ -1204,7 +1213,7 @@ s32 cellSaveDataListSave2(u32 version, CellSaveDataSetList* setList,
         return CELL_SAVEDATA_RET_CANCEL;
     }
 
-    s32 result = savedata_execute(selectedDir, 1, setBuf, funcStat, funcFile, userdata);
+    s_by_hand = chosen; s32 result = savedata_execute(selectedDir, 1, setBuf, funcStat, funcFile, userdata); s_by_hand = 0;
     free(dirList); s_pick_done++;
     return result;
 }

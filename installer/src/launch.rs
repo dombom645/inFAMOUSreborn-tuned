@@ -1051,8 +1051,8 @@ mod tests {
                 continue;
             };
             let key = rest.split('"').next().unwrap();
-            // Only in test builds of the game, or left out of normal builds (PS3RECOMP_FSR_FG).
-            if !["CUTSCENE_SKIP", "FSR_FG"].contains(&key) {
+            // Only in test builds of the game, left out of normal builds (PS3RECOMP_FSR_FG), or never stored (PRESET sets other rows).
+            if !["CUTSCENE_SKIP", "FSR_FG", "PRESET"].contains(&key) {
                 assert!(rows.iter().any(|r| r.key == key), "{key}");
             }
         }

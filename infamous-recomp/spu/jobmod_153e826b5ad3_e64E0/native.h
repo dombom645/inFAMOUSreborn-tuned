@@ -6,9 +6,12 @@
  * S153_CAP=<dir>:<skip>:<count> writes, for <count> calls after the first <skip>, the registers and local store before
  * and after each call to <dir>/cap_NNN.bin. Off by default: one getenv per run.
  *
+ * ATOMIC 0x0000A628 nat_153e_add 0
  * NATIVE 0x00008438 natc_153e_8438 0x5B0
  */
 #include "spu_native.h"
+#include "spu_native_add.h"
+SPU_NATIVE_ADD(nat_153e_add, 0xA628)   /* the shared counters */
 #include "lightning.h"
 
 void jobmod_153e826b5ad3_e64E0_rc_spu_func_00008438(spu_context* ctx);

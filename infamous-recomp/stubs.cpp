@@ -150,13 +150,14 @@ static int infamous_paused_probe(void)
  *   - FCmdAvailable: quit_demo "mode == 2" (demo build) -> "mode != 2"; unknown command -> available (SETTINGS).
  *   - OnCmd: quit_demo's native (demo exit) -> pm_native_quit; unknown command -> pm_native_settings. Both just
  *     ask the port overlay (rsx_ui_overlay.c g_uiov_request) for the settings page / quit confirmation.
- *   - build: the stripped "assert(count > 0)" + count -> pm_native_trim(lOidCmd) then count: there are only 7 rows,
- *     so with more than 7 available commands Watch Movies, then Dead Drops, then Saved Data are left out.
+ *   - build: the stripped "assert(count > 0)" + count -> pm_native_trim(lOidCmd) then count: there are only 7 rows, and the
+ *     game's own commands can fill them all (Watch Movies, Dead Drops, leaving a mission). Those always stay: Quit Game goes first
+ *     (the Settings page has it too), then Settings (rsx_ui_overlay.c shows "Back / F12  Settings and Quit" on the pause screen then).
  * Natives = OPDs in the same dead space -> fake code addresses 0x00FF0000.. registered with ppu_register_function.
  * PAUSE_NATIVE=0 disables. Log: "[pausemenu] ...".
  * =========================================================================*/
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
-extern "C" volatile int g_uiov_request;   /* rsx_ui_overlay.c */
+extern "C" volatile int g_uiov_request, g_pause_settings_out;   /* rsx_ui_overlay.c */
 extern "C" volatile unsigned long long g_pause_menu_built_ms;   /* rsx_ui_overlay.c: pause watermark */
 struct inf_mbi { void* base; void* abase; unsigned long aprot; unsigned short part; size_t size; unsigned long state, prot, type; };
 extern "C" __declspec(dllimport) size_t __stdcall VirtualQuery(const void*, inf_mbi*, size_t);
@@ -178,15 +179,13 @@ static void pm_native_trim(ppu_context* ctx)
     if (data < 0x10000u || data >= 0xC0000000u || n0 > 32) return;
     uint32_t v[32], n = n0;
     for (uint32_t i = 0; i < n; i++) v[i] = vm_read32(data + 4 * i);
-    static const uint32_t drop[] = { OID(0x00019F4Au) /* Watch Movies */, OID(0x00019F49u) /* Dead Drops */, OID(0x00019F4Du) /* Saved Data */ };
-    for (uint32_t d = 0; d < 3 && n > 7; d++)
+    static const uint32_t drop[] = { PM_OID_QUIT, PM_OID_SETTINGS }; g_pause_settings_out = n > 8;
+    for (uint32_t d = 0; d < 2 && n > 7; d++)
         for (uint32_t i = 0; i < n; i++)
             if (v[i] == drop[d]) { for (uint32_t j = i; j + 1 < n; j++) v[j] = v[j + 1]; n--; break; }
     if (n > 7) n = 7;
-    if (n != n0) {
-        for (uint32_t i = 0; i < n; i++) vm_write32(data + 4 * i, v[i]);
-        vm_write32(h + 4, n);
-    }
+    for (uint32_t i = 0; i < n; i++) vm_write32(data + 4 * i, v[i]);
+    vm_write32(h + 4, n);
     static int logs = 0;
     if (logs++ < 20) {
         std::fprintf(stderr, "[pausemenu] rows %u of %u:", n, n0);

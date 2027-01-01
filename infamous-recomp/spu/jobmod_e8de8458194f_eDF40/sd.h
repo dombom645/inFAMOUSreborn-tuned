@@ -7,7 +7,7 @@
 #pragma once
 #include "ps3emu/ps3_statdraw.h"
 
-typedef struct { uint32_t on, end, head, n; uint32_t q_ok, q7, q13, last; } e8_sd;   /* end: put position behind the open list, 0 = none open; last: the number put before */
+typedef struct { uint32_t on, end, head, n; uint32_t q_ok, q7, q13, last, room; } e8_sd;   /* end: put position behind the open list, 0 = none open; last: the number put before */
 static int s_sd_alt; static uint32_t s_sd_until; static int s_sd_test = -1;   /* SD_TEST: 1 = compare each list item with the normal draw, 2 = lists; both offline, entries made on the spot. 3 = in the game: as 1 with the real entries; 4 = 3 and lists in turns, 512 frames each; 5 = 3 until frame SD_UNTIL, then lists */
 static void sd_test_put(const uint8_t* view, uint32_t v);
 static __attribute__((noinline, cold)) void sd_test_init(void) { const char* e = getenv("SD_TEST"); s_sd_test = e ? atoi(e) : 0; if (s_sd_test == 5) { const char* u = getenv("SD_UNTIL"); s_sd_alt = 2; s_sd_until = u ? (uint32_t)atoi(u) : 0; s_sd_test = 0; } if (s_sd_test == 4) { s_sd_alt = 1; s_sd_test = 0; } if (s_sd_test == 1 || s_sd_test == 2) { g_sd_on = 1; const char* p = getenv("PIC_LISTS"); g_pd_on = !(p && *p == '0'); } }
@@ -57,8 +57,8 @@ static __attribute__((noinline)) uint8_t* e8_sd_open(spu_context* ctx, e8_sd* s,
     e8_sync(&out);
     if (!p) return 0;
     const uint8_t* const ls = ctx->ls;
-    s->head = (uint32_t)(p - ls); s->n = 0; s->end = out.b.P;
-    memcpy(p + 8, ls + G + 112, 64); memcpy(p + 72, ls + G + 0xB0, 16);
+    s->head = (uint32_t)(p - ls); s->n = 0; s->room = 0; s->end = out.b.P;
+    memcpy(p + 8, ls + G + 112, 64); memcpy(p + 72, ls + G + 0xB0, 12); e8_w32(p + 4 + SD_ROOM_AT, SD_ROOM);
     return p;
 }
 /* May the open list go on? The put position alone does not say so: a buffer that was sent off fills again from its start and
@@ -96,7 +96,7 @@ D4_INL void e8_sd_put(spu_context* ctx, e8_sd* s, u128 vsp, u128 vB, uint32_t G,
     }
     e8_w32(ls + s->end, v);
     if (__builtin_expect(s_sd_test == 2, 0)) sd_test_put(ls + s->head + 8, v);
-    s->n++; s->end += 4;
+    s->n++; s->end += 4; s->room += sd_runs(tri); e8_w32(ls + s->head + 4 + SD_ROOM_AT, SD_ROOM | s->room);
     e8_w32(ls + s->head, (SD_HEAD_WORDS + s->n) << 18 | 0x40000100u); e8_w32(ls + s->head + 4, SD_LIST | s->n);
     e8_w32(ls + B + 8, s->end);
     e8_w32(ls + C + 8, d4_r32(ls + C + 8) + 1);

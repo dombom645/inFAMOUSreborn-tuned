@@ -79,7 +79,7 @@ static void pd_hint(rsx_state* st, const u8* p)
 static void pd_record(BackendCtx* bc, WfCtx* W, rsx_state* st, const PdEnt* e)
 {
     const u32 slot = DCNT; D3D12DrawRecord* const dr = &s_d3d.draws[slot];
-    memcpy(dr, &W->t, sizeof *dr);
+    wf_rec_copy(dr, &W->t);
     dr->vertex_count = e->span; dr->textured = s_d3d.tex_bound; dr->begin_epoch = st->begin_epoch; dr->vb_chunk = PD_CHUNK_ID;
     dr->cb_slot = dr->vcb_slot = dr->fcb_slot = slot; dr->ib_off = 0; dr->index_count = 0; dr->ib_stamp = s_frame_no - 2u;
     dr->pso_memo_frame = dr->srv_src_frame = s_frame_no - 2u;
@@ -93,6 +93,22 @@ static __forceinline void pd_dirty(rsx_state* st, u32 lo, u32 hi)
     if (!st->vertex_constants_dirty) { st->vertex_constants_lo = lo; st->vertex_constants_hi = hi; st->vertex_constants_dirty = 1; }
     else { if (lo < st->vertex_constants_lo) st->vertex_constants_lo = lo; if (hi > st->vertex_constants_hi) st->vertex_constants_hi = hi; }
 }
+static __forceinline void pd_fetch(u32 i) { const char* const x = (const char*)&g_pd_ent[i & (PD_ENTS - 1u)]; WF_PF(x); WF_PF(x + 64); WF_PF(x + 128); }
+/* q: the words behind a list. Fetches the entries of the next one (19 of 20 begin within 64 words): the first look at an entry waited
+ * for memory, the largest single cost here. Only a guess: nothing is taken from it, and a prefetch cannot fault. Not past the 4 KB
+ * page the last word read lies on. */
+static __forceinline void pd_peek(const u8* q)
+{
+    const u8* const stop = (const u8*)((((uintptr_t)q - 1u) | 0xFFFu) + 1u); const __m128i lo = _mm_set1_epi32(0xFFFF), id = _mm_set1_epi32(0x0D5D);
+    for (u32 i = 0; i < 16u && q + 16 <= stop; i++, q += 16) {
+        const int m = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(_mm_and_si128(_mm_loadu_si128((const __m128i*)q), lo), id)));
+        if (__builtin_expect(!m, 1)) continue;
+        const u8* const a = q + 4 * __builtin_ctz((unsigned)m); if (a + 24 > stop) return;
+        const u32 n = (u32)a[2] << 8 | a[3], f = (u32)a[4 + PDH_FLAGS] << 8 | a[5 + PDH_FLAGS], step = f & PDF_ONE ? 4u : 4u * PD_ITEM_WORDS; const u8* it = a + 4u * pd_head_words(f);
+        for (u32 k = 0; k < n && k < 3u && it + 4 <= stop; k++, it += step) pd_fetch(sd_be(it));
+        return;
+    }
+}
 /* p: the words after the first: head, n items. 0 = nothing done */
 static int pd_list(rsx_state* st, const u8* p, u32 n)
 {
@@ -101,23 +117,26 @@ static int pd_list(rsx_state* st, const u8* p, u32 n)
     if (!W || !n || s_pd_state < 1 || !g_pd_rows || (!W->ok && !wf_build(bc, W, st))) return 0;
     if (!bc->vlay || st->vertex_base_index || s_d3d.vp_vs[W->vsi].hash != W->vsh || (u64)DCNT + n > DCAP) return 0;
     const u64 plan = pd_plan(bc, W); PdHead H; pd_head(&H, p); const u8* const it = H.items; const u32 step = 4u * H.item;
-    for (u32 k = 0; k < n; k++) { const u32 i = sd_be(it + step * k) & ~SD_PULL; if (i - 1u >= PD_ENTS - 1u) return 0; if (g_pd_ent[i].plan != plan) { PDN(PDN_PLAN, 1); return 0; } }
-    uint16_t reg[PDR_N], rows[PDR_N]; float o[24][4], keep[24][4]; u32 nr = 0, lo = 511, hi = 0; u16 at[24];
+    const int old = CPU2_OLD(); if (!old) pd_peek(it + step * n);
+    for (u32 k = 0; k < n; k++) { const u32 i = sd_be(it + step * k) & ~SD_PULL; if (!old && k + 3u < n) pd_fetch(sd_be(it + step * (k + 3u))); if (i - 1u >= PD_ENTS - 1u) return 0; if (g_pd_ent[i].plan != plan) { PDN(PDN_PLAN, 1); return 0; } }
+    enum { AT_ONCE = 4 }; uint16_t reg[AT_ONCE][PDR_N], rows[AT_ONCE][PDR_N]; float o[AT_ONCE][24][4], keep[24][4]; u32 nb[AT_ONCE], nr = 0, lo = 511, hi = 0; u16 at[24];
     for (u32 i = 0; i < PDR_N; i++) { const u32 r = (u32)p[PDH_REG + 2u * i] << 8 | p[PDH_REG + 2u * i + 1u]; if (r == 0xFFFFu) continue;
         if (r + k_pd_rows[i] > RSX_MAX_VERTEX_CONSTANTS) return 0;
         for (u32 x = 0; x < k_pd_rows[i]; x++) { at[nr] = (u16)(r + x); memcpy(keep[nr++], st->vertex_constants[r + x], 16); } }
     for (u32 k = 0; k < nr; k++) { if (at[k] < lo) lo = at[k]; if (at[k] > hi) hi = at[k]; }
-    for (u32 k = 0; k < n; k++) {
-        const u8* const q = it + step * k; const PdEnt* const e = &g_pd_ent[sd_be(q) & ~SD_PULL];
-        if (k + 2u < n) { const char* const x = (const char*)&g_pd_ent[sd_be(q + 2u * step) & ~SD_PULL]; _mm_prefetch(x, _MM_HINT_T0); _mm_prefetch(x + 64, _MM_HINT_T0); _mm_prefetch(x + 128, _MM_HINT_T0); }
-        const unsigned c = sd_fp_job(); const u32 nb = g_pd_rows(&H, e, q, reg, rows, o); sd_fp_back(c);
-        const float* v = o[0]; for (u32 b = 0; b < nb; b++) { memcpy(st->vertex_constants[reg[b]], v, 16u * rows[b]); v += 4u * rows[b]; }
-        if (nr) pd_dirty(st, lo, hi);
-        pd_record(bc, W, st, e);
+    for (u32 k = 0; k < n; ) {   /* the constants of up to four at a time: the switch to the jobs' float mode and back costs as much as one of them */
+        const u32 z = n - k < (old ? 1u : AT_ONCE) ? n - k : (old ? 1u : AT_ONCE);
+        const unsigned c = sd_fp_job(); for (u32 j = 0; j < z; j++) { const u8* const q = it + step * (k + j); nb[j] = g_pd_rows(&H, &g_pd_ent[sd_be(q) & ~SD_PULL], q, reg[j], rows[j], o[j]); } sd_fp_back(c);
+        for (u32 j = 0; j < z; j++) {
+            const float* v = o[j][0]; for (u32 b = 0; b < nb[j]; b++) { memcpy(st->vertex_constants[reg[j][b]], v, 16u * rows[j][b]); v += 4u * rows[j][b]; }
+            if (nr) pd_dirty(st, lo, hi);
+            pd_record(bc, W, st, &g_pd_ent[sd_be(it + step * (k + j)) & ~SD_PULL]);
+        }
+        k += z;
     }
     for (u32 k = 0; k < nr; k++) memcpy(st->vertex_constants[at[k]], keep[k], 16);
     if (nr) pd_dirty(st, lo, hi);
-    PDN(PDN_LISTS, 1); PDN(PDN_DRAWS, n);
+    if (old) { PDN(PDN_LISTS, 1); PDN(PDN_DRAWS, n); } else { W->cnt[2]++; W->cnt[3] += n; }
     return 1;
 }
 static void pd_mranges(SdWalk* w, const PdMesh* m);
@@ -366,7 +385,7 @@ static __attribute__((noinline)) void pd_frame(void)
             PDN(PDN_CHKBAD, 1); static int w = 0; if (w++ < 20) fprintf(stderr, "[PIC_LISTS] CHECK: mesh %u (indices %08X) changed without a sign%c", i, m->ix, 10); pd_mkill(m); } }
     g_pd_on = !s_sd_from_draws && !(s_pd_ab && g_lab_on && (g_lab_arm & 1));
     PDN(PDN_TSC, hz_tsc() - t0);
-    if (g_sd_tick % s_sd_rep == 0) { LONG64 v[14]; for (int i = 0; i < 14; i++) v[i] = InterlockedExchange64(&s_pdn[i], 0); const double r = s_sd_rep;
+    if (g_sd_tick % s_sd_rep == 0) { LONG64 v[14]; for (int i = 0; i < 14; i++) v[i] = InterlockedExchange64(&s_pdn[i], 0); v[PDN_LISTS] += wf_cnt_take(2); v[PDN_DRAWS] += wf_cnt_take(3); const double r = s_sd_rep;
         fprintf(stderr, "[PIC_LISTS] %u frames: %.0f lists with %.0f draws a frame, %.1f draws the old way (%lld lists: other vertex format); %.1f hints, %.2f new entries (%.1f KB) a frame, %lld refused; %lld ended by a write, %lld written but the same; %u entries, %u meshes on %u pages, %u + %u MB; %.3f ms a frame; checked %lld, bad %lld (%lld just written)%c",
             s_sd_rep, v[PDN_LISTS] / r, v[PDN_DRAWS] / r, v[PDN_OLD] / r, v[PDN_PLAN], v[PDN_HINTS] / r, v[PDN_NEW] / r, v[PDN_BYTES] / r / 1024.0, v[PDN_REFUSED], v[PDN_KILL], v[PDN_SAME], s_pd_nent - 1u - s_pd_nfree, s_pd_nmesh - 1u - s_pd_mfree, s_pd_l.npg, (u32)(s_pd_v.used >> 20), (u32)(s_pd_i.used >> 20),
             (double)v[PDN_TSC] / (tick_us * 1000.0) / r, v[PDN_CHK], v[PDN_CHKBAD], v[PDN_LATE], 10); }

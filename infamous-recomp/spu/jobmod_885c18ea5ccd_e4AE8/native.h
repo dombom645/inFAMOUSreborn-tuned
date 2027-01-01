@@ -2,6 +2,7 @@
  * Same scheme as jobmod_d46637430ef9/native.h: hooks at the loop's head (first particle only) and at the code after it; SPU_NATIVE=2 compares,
  * TR885_CAP=<dir>:<every>:<count> captures inputs, SPU_NATIVE_OFF=trail_loop runs the lifted loop.
  *
+ * ATOMIC 0x00008C30 nat_885c_add 0
  * INJECT 0x000064E0 TR885_ENTER
  * INJECT 0x00006F38 TR885_EXIT
  * INJECT_LABEL 0x000064E0 TR885_ENTER_M
@@ -9,6 +10,8 @@
  */
 #pragma once
 #include "spu_native.h"
+#include "spu_native_add.h"
+SPU_NATIVE_ADD(nat_885c_add, 0x8C30)   /* the shared counters */
 #include "trail_loop.h"
 
 void jobmod_tr88537430ef9_e5BB8_rc_spu_func_00006F38(spu_context* ctx);

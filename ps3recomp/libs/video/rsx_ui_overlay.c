@@ -207,8 +207,10 @@ volatile int g_uiov_menu_open = 0;              /* read by cellPad.c (free the m
 static volatile int s_tr_open = 0;              /* F10 trainer page (render thread owns it) */
 static volatile ULONGLONG s_tr_close_ms = 0;
 static volatile int s_tr_need_clear = 0;
+static int us_gate(void);                       /* rsx_ui_saves.h: the list of saves */
 int uiov_pad_gate(void)
 {
+    { const int g = us_gate(); if (g) return g; }
     if (s_menu_open) return 1;                   /* v194: the settings menu owns the pad */
     if (s_tr_open) return 1;                     /* F10 trainer page owns the pad */
     if (s_tr_close_ms && GetTickCount64() - s_tr_close_ms < 250) return 1;
@@ -227,7 +229,9 @@ int uiov_pad_gate(void)
 
 /* ---------------- input ---------------- */
 enum { IN_OK = 1, IN_BACK = 2, IN_LEFT = 4, IN_RIGHT = 8, IN_TAB = 16, IN_UP = 32, IN_DOWN = 64, IN_SELECT = 128,
-       IN_TABL = 256, IN_TABR = 512 };   /* local: settings tabs, L1 / R1, Q / E */
+       IN_TABL = 256, IN_TABR = 512,   /* local: settings tabs, L1 / R1, Q / E */
+       IN_DEL = 1024 };                /* local: Square, Delete: the list of saves */
+static int s_in_keys = 0;               /* local: the last input came from the keyboard */
 static unsigned read_input(HWND hwnd)
 {
     unsigned b = 0;
@@ -244,6 +248,7 @@ static unsigned read_input(HWND hwnd)
         if (w & XINPUT_GAMEPAD_BACK) b |= IN_SELECT;
         if (w & XINPUT_GAMEPAD_LEFT_SHOULDER) b |= IN_TABL;
         if (w & XINPUT_GAMEPAD_RIGHT_SHOULDER) b |= IN_TABR;
+        if (w & XINPUT_GAMEPAD_X) b |= IN_DEL;
     }
     { extern volatile unsigned g_pad_file_held;   /* v219: PAD_FILE (unattended bench driver), PS3 button mask */
       const unsigned m = g_pad_file_held;
@@ -251,7 +256,8 @@ static unsigned read_input(HWND hwnd)
       if (m & 0x0080) b |= IN_LEFT;   if (m & 0x0020) b |= IN_RIGHT;
       if (m & 0x0010) b |= IN_UP;     if (m & 0x0040) b |= IN_DOWN;
       if (m & 0x0001) b |= IN_SELECT;
-      if (m & 0x0400) b |= IN_TABL;   if (m & 0x0800) b |= IN_TABR; }
+      if (m & 0x0400) b |= IN_TABL;   if (m & 0x0800) b |= IN_TABR;
+      if (m & 0x8000) b |= IN_DEL; }
 #ifdef PS3RECOMP_SDL3
     {   /* local: PlayStation / Steam pads read through SDL3 (pad_sdl3.c) -- a DualShock 4's Cross must confirm these
          * dialogs too; this read only saw XInput pads and the keyboard (Enter), so "Press X" needed Enter. */
@@ -267,10 +273,13 @@ static unsigned read_input(HWND hwnd)
             if ((m & 0x0040) || sp[i].ly > 192) b |= IN_DOWN;
             if (m & 0x0001) b |= IN_SELECT;
             if (m & 0x0400) b |= IN_TABL;   if (m & 0x0800) b |= IN_TABR;
+            if (m & 0x8000) b |= IN_DEL;
         }
     }
 #endif
+    if (b) s_in_keys = 0;
     if (hwnd && GetForegroundWindow() == hwnd) {
+        const unsigned pad = b;
         #define K(vk) (GetAsyncKeyState(vk) & 0x8000)
         if (K(VK_RETURN) || K(VK_SPACE) || K('Z')) b |= IN_OK;
         if (K(VK_ESCAPE) || K(VK_BACK) || K('X') || K('C')) b |= IN_BACK;
@@ -281,7 +290,9 @@ static unsigned read_input(HWND hwnd)
         if (K('E')) b |= IN_TABR;
         if (K(VK_UP) || K('W')) b |= IN_UP;
         if (K(VK_DOWN) || K('S')) b |= IN_DOWN;
+        if (K(VK_DELETE)) b |= IN_DEL;
         #undef K
+        if (b != pad) s_in_keys = 1;
     }
     return b;
 }
@@ -596,6 +607,7 @@ volatile float g_skip_hold = 0.0f;
 extern volatile float g_audio_fade;   /* cellAudio.c */
 volatile int g_ui_fps_cap = -2;      /* -2 not set (launcher F7 behaviour), 0 off, 1 auto (v209), else fps -- infamous_clock_probe.h */
 volatile int g_ui_kbm_glyphs = -1;   /* -1 env, 0 controller, 1 auto, 2 keyboard/mouse -- rsx_d3d12_backend.c */
+volatile int g_ui_pad_shown;         /* rsx_padicons.h: the set on show as PAD_KIND_*, 0 the game's own */
 volatile int g_ui_pad_icons = -1;    /* local: -1 env, 0 automatic, 1 the game's own, 2.. a set -- rsx_padicons.h */
 volatile int g_ui_map_icons = -1;    /* local: -1 env, 0 the game's small map symbols, 1 ours (above 720p) -- rsx_padicons.h */
 volatile int g_ui_pad_cross = -1;    /* local: -1 env, 0 hide the black cross behind the HUD's four buttons, 1 keep it */
@@ -617,6 +629,7 @@ int (*volatile g_uiov_paused_fn)(void) = 0;
 volatile unsigned long long g_pause_menu_built_ms = 0;   /* infamous-recomp/stubs.cpp: last time the pause menu was built */
 /* v195: set by the native pause-menu entries (stubs.cpp, script natives on the PPU thread): 1 = Settings, 2 = Quit Game */
 volatile int g_uiov_request = 0;
+volatile int g_pause_settings_out = 0;   /* local: the pause menu is full and has no Settings entry: show the hint */
 /* v243K: val/name 8 -> 12 (Language has 12 choices) */
 /* local: 16 -> 24 (the stick rows have 21 steps) */
 #define MI_MAXV 24
@@ -664,6 +677,8 @@ static MItem s_mi[] = {
     { "PAD_DZ_LEFT",     "Move Stick Dead Zone",   0, 21, PCT21("0% (none)", " (original)") },
     { "PAD_CAM_ACCEL",   "Camera Acceleration",    0, 21, { "0", "5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100" },
                                                            { "Off", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100% (original)" } },
+    /* local: sets the rows in s_pre below together; not stored, worked out from them (preset_now) */
+    { "PRESET",          "Preset",             0, 7, { "minimum", "low", "ps3", "medium", "high", "veryhigh", "maximum", "custom" }, { "Minimum", "Low", "Default (PS3)", "Medium", "High", "Very High", "Maximum", "Custom" } },
     { "SHADOWS",         "Shadows",            0, 2, { "1", "0" }, { "On", "Off" } },
     { "SHADOW_RES",      "Shadow Quality",     0, 3, { "1024", "2048", "4096" }, { "Original", "High", "Very High" } },
     { "SHADOW_DIST",     "Shadow Distance",    0, 4, { "1", "1.5", "2", "3" }, { "Original", "1.5x", "2x", "3x" } },
@@ -671,7 +686,7 @@ static MItem s_mi[] = {
     { "TEX_ANISO",       "Texture Filtering",  0, 5, { "-1", "0", "4", "8", "16" }, { "Game Default", "Bilinear", "4x Anisotropic", "8x Anisotropic", "16x Anisotropic" } },
     { "TEX_MIPS",        "Mipmaps",            0, 2, { "1", "0" }, { "On", "Off" } },
     /* the port's detail distances, so far only launcher variables */
-    { "LOD_CLASS_SCALE", "Detail Distance",    0, 6, { "1", "1.25", "1.5", "2", "2.5", "3" }, { "Original", "1.25x", "1.5x (default)", "2x", "2.5x", "3x" } },
+    { "LOD_CLASS_SCALE", "Detail Distance",    0, 6, { "1", "1.25", "1.5", "2", "2.5", "3" }, { "Original", "1.25x", "1.5x", "2x", "2.5x", "3x" } },
     { "BLOCK_SLOTS",     "Detailed City Blocks", 0, 4, { "8", "10", "12", "16" }, { "8 (original)", "10", "12", "16" } },
 #ifdef PS3RECOMP_DLSS
     { "MAP_ICONS",       "Map Icons",          0, 2, { "1", "0" }, { "Redrawn", "Original" } },   /* rsx_padicons.h */
@@ -732,7 +747,7 @@ static int mi_tab(int i)
     if (i >= MOD_0) return *k ? TAB_MODS : -1;
     if (!strncmp(k, "PAD_", 4) || !strcmp(k, "KBM_GLYPHS")) return TAB_CONTROLS;
     for (int v = 0; v < (int)(sizeof video / sizeof video[0]); v++) if (!strcmp(k, video[v])) return TAB_VIDEO;
-    if (mi_live_gfx(k) || strstr(k, "LOD") || !strcmp(k, "BLOCK_SLOTS") || !strcmp(k, "HIDE_LAST") || !strcmp(k, "MAP_ICONS") || !strcmp(k, "CAR_PARK_SCALE")) return TAB_GRAPHICS;
+    if (mi_live_gfx(k) || strstr(k, "LOD") || !strcmp(k, "BLOCK_SLOTS") || !strcmp(k, "HIDE_LAST") || !strcmp(k, "MAP_ICONS") || !strcmp(k, "CAR_PARK_SCALE") || !strcmp(k, "PRESET")) return TAB_GRAPHICS;
     return TAB_GENERAL;
 }
 static int tab_side(int t) { return t == TAB_VIDEO || t == TAB_GRAPHICS || t == TAB_MODS; }
@@ -752,6 +767,7 @@ static const char* mi_help(int i)
         { "LOW_LATENCY",     "Starts each frame as late as possible, so the picture follows the controller sooner. Helps most without a frame rate limit when the GPU is the bottleneck." },
         { "MEM_FULL",        "As Needed takes memory when a scene needs it; the first time in a heavy place that can stutter for a moment. Reserved takes enough for the heaviest places at once and keeps it." },
         { "FSR_FG",          "AMD frame generation: one made-up frame between two real ones." },
+        { "PRESET",          "Sets shadows, blur, texture filtering, detail and car distances, city blocks and crowd animation together. Default is the PS3's own look. Higher ones cost mostly CPU time." },
         { "SHADOWS",         "Off puts everything in full light. Only for comparing or very weak GPUs." },
         { "SHADOW_RES",      "Finer shadows: thin things like power lines keep theirs. Costs GPU time." },
         { "SHADOW_DIST",     "Sharper shadows reach further out. The nearer ones get coarser by the same factor, so raise Shadow Quality too. Costs CPU time." },
@@ -823,7 +839,7 @@ static int mi_match(const MItem* m, const char* v)
 static void menu_apply(int i, HWND hwnd)
 {
     const MItem* m = &s_mi[i]; const char* v = m->val[m->cur];
-    if (!*m->key) return;
+    if (!*m->key || !strcmp(m->key, "PRESET")) return;
     _putenv_s(m->key, v);
     if (i >= MOD_0) { rsx_pm_set(i - MOD_0, atoi(v)); return; }
     if (!strcmp(m->key, "FULLSCREEN")) {
@@ -865,7 +881,7 @@ static void menu_save(void)
     FILE* f = fopen(settings_path(), "w");
     if (!f) { fprintf(stderr, "[settings] could not write settings.ini\n"); return; }
     fprintf(f, "; inFamous recomp settings (written by the in-game Settings menu, pause menu > Settings). Loaded at startup; overrides the launcher.\n");
-    for (int i = 0; i < MI_N; i++) { if (!*s_mi[i].key) continue;
+    for (int i = 0; i < MI_N; i++) { if (!*s_mi[i].key || !strcmp(s_mi[i].key, "PRESET")) continue;
         const char* own = s_mi_own[i] ? getenv(s_mi[i].key) : NULL;
         fprintf(f, "%s=%s\n", s_mi[i].key, own && *own ? own : s_mi[i].val[s_mi[i].cur]); }
     fclose(f);
@@ -880,13 +896,63 @@ static int mi_default(int i)   /* the built-in default's index */
     if (!strcmp(k, "LOD_CLASS_SCALE")) return 2;   /* 1.5x, as the launcher sets it */
     return 0;
 }
+/* local: the graphics presets, lowest first. Left out on purpose: resolution and upscaler (they belong to the screen and the GPU), Mipmaps,
+ * Skip Covered Scenery (same picture), Dynamic Detail (a safety net of its own), icons, TV broadcasts. */
+#define PRE_K 9
+#define PRE_N 7
+static const struct { const char* key; const char* v[PRE_N]; } s_pre[PRE_K] = {
+    /*                      Minimum  Low     PS3     Medium  High    Very H.   Maximum */
+    { "SHADOWS",          { "0",     "1",    "1",    "1",    "1",    "1",      "1" } },
+    { "SHADOW_RES",       { "1024",  "1024", "1024", "2048", "2048", "4096",   "4096" } },
+    { "SHADOW_DIST",      { "1",     "1",    "1",    "1",    "1.5",  "2",      "3" } },
+    { "DIST_BLUR",        { "game",  "game", "game", "game", "game", "nohaze", "off" } },
+    { "TEX_ANISO",        { "0",     "-1",   "-1",   "4",    "8",    "16",     "16" } },
+    { "LOD_CLASS_SCALE",  { "1",     "1",    "1",    "1.5",  "2",    "2.5",    "3" } },
+    { "BLOCK_SLOTS",      { "8",     "8",    "8",    "8",    "10",   "12",     "16" } },
+    { "CAR_PARK_SCALE",   { "1",     "1",    "1",    "1.5",  "2",    "3",      "3" } },
+    { "ANIM_LOD",         { "1",     "1",    "0",    "0",    "0",    "0",      "0" } },
+};   /* Detail Distance in Shadows: original up to Very High (preset_want) */
+static int s_pre_has, s_pre_own[MI_N];   /* the player's own mix, kept while going through the presets */
+static int mi_find(const char* k) { for (int i = 0; i < MI_N; i++) if (!strcmp(s_mi[i].key, k)) return i; return -1; }
+static int preset_want(int p, int i)   /* the index row i has in preset p, -1 = not part of it */
+{
+    for (int k = 0; k < PRE_K; k++) if (!strcmp(s_mi[i].key, s_pre[k].key)) return mi_match(&s_mi[i], s_pre[k].v[p]);
+    if (!strcmp(s_mi[i].key, "LOD_SHADOW_ORIG")) return mi_match(&s_mi[i], p == PRE_N - 1 ? "0" : "1");
+    return -1;
+}
+static int mi_odd(int i) { const char* e = s_mi_own[i] ? getenv(s_mi[i].key) : NULL; return e && *e; }   /* set to a value the list does not have (not set at all = the default) */
+static int preset_now(void)   /* which preset the rows add up to, PRE_N = none */
+{
+    for (int p = 0; p < PRE_N; p++) {
+        int same = 1;
+        for (int i = 0; i < MOD_0 && same; i++) { const int w = preset_want(p, i); if (w >= 0 && (w != s_mi[i].cur || mi_odd(i))) same = 0; }
+        if (same) return p;
+    }
+    return PRE_N;
+}
+static void preset_sync(void) { const int r = mi_find("PRESET"); if (r >= 0) { s_mi[r].cur = s_mi[r].saved = preset_now(); s_mi[r].n = s_pre_has || s_mi[r].cur == PRE_N ? PRE_N + 1 : PRE_N; } }
+static void preset_step(int d, HWND hwnd)   /* the ring: Minimum ... Maximum, then the own mix if there was one */
+{
+    const int now = preset_now();
+    if (now == PRE_N) { for (int i = 0; i < MOD_0; i++) s_pre_own[i] = s_mi[i].cur; s_pre_has = 1; }
+    const int n = s_pre_has ? PRE_N + 1 : PRE_N, to = ((now + d) % n + n) % n;
+    if (to == now) return;
+    for (int i = 0; i < MOD_0; i++) {
+        if (preset_want(0, i) < 0) continue;
+        const int w = to == PRE_N ? s_pre_own[i] : preset_want(to, i);
+        if (w == s_mi[i].cur && !s_mi_own[i]) continue;
+        s_mi[i].cur = w; s_mi_own[i] = 0; menu_apply(i, hwnd);
+    }
+    preset_sync();
+    fprintf(stderr, "[settings] PRESET = %s\n", s_mi[mi_find("PRESET")].val[to]);
+}
 static void menu_init(HWND hwnd)
 {
     s_menu_inited = 1;
     for (int i = 0, n = rsx_pm_count(); i < n && i < MOD_N; i++) { s_mi[MOD_0 + i].key = rsx_pm_envkey(i); s_mi[MOD_0 + i].label = rsx_pm_name(i); }
     for (int i = 0; i < MI_N; i++) {
         MItem* m = &s_mi[i];
-        if (!*m->key) continue;
+        if (!*m->key || !strcmp(m->key, "PRESET")) continue;
         const char* const ev = getenv(m->key);
         int k = mi_match(m, ev);
         s_mi_own[i] = k < 0 && ((ev && *ev) || mi_live_gfx(m->key) || mi_tab(i) == TAB_GRAPHICS);   /* also: not set at all -- the graphics start as they are */
@@ -898,6 +964,7 @@ static void menu_init(HWND hwnd)
       if (f) { fclose(f);
           for (int i = 0; i < MI_N; i++) if (!s_mi[i].restart && !(s_mi_own[i] && (mi_live_gfx(s_mi[i].key) || mi_tab(i) == TAB_GRAPHICS))) menu_apply(i, hwnd); }
       else for (int i = 0; i < MI_N; i++) if (!strcmp(s_mi[i].key, "FULLSCREEN")) menu_apply(i, hwnd); }   /* local: the default applies too */
+    preset_sync();
 }
 /* The panel's place: 0 = centre (over a darkened picture), 1 = left, the picture beside it untouched. Graphics settings are
  * chosen by eye, so their tab slides to the left; opened with F12 during play the whole menu stays there. */
@@ -928,7 +995,7 @@ static void menu_change(int i, int d, HWND hwnd);
 /* local: Reset to Defaults -- the current tab's settings go back to their built-in defaults */
 static void menu_reset_tab(HWND hwnd)
 {
-    for (int i = 0; i < MI_N; i++) if (mi_tab(i) == s_menu_tab) {
+    for (int i = 0; i < MI_N; i++) if (mi_tab(i) == s_menu_tab && strcmp(s_mi[i].key, "PRESET")) {
         const int k = mi_default(i);
         if (s_mi[i].cur != k) menu_change(i, k - s_mi[i].cur, hwnd);
     }
@@ -938,12 +1005,14 @@ static void menu_change(int i, int d, HWND hwnd)
 {
     MItem* m = &s_mi[i];
     const int was = m->cur;
+    if (!strcmp(m->key, "PRESET")) { preset_step(d, hwnd); return; }
     if (mi_slider(i)) { m->cur += d; if (m->cur < 0) m->cur = 0; if (m->cur >= m->n) m->cur = m->n - 1; }   /* local: sliders stop at the ends */
     else m->cur = (m->cur + d + m->n) % m->n;
     if (m->cur == was) return;
     s_mi_own[i] = 0;
     menu_apply(i, hwnd);
     if (mi_restart(i)) s_restart_note = 1;
+    preset_sync();
     fprintf(stderr, "[settings] %s = %s%s\n", m->key, m->val[m->cur], mi_restart(i) ? " (after restart)" : "");
 }
 /* virtual-px mouse position; 0 if the cursor is not over the game window */
@@ -986,7 +1055,6 @@ static int menu_tick(HWND hwnd, unsigned bbw, unsigned bbh)
         /* v195: the old "F10 / Back" hint is gone (UI_PAUSE_HINT=1 brings it back) */
         static int hint_env = -1;
         if (hint_env < 0) { const char* e = getenv("UI_PAUSE_HINT"); hint_env = e && *e == '1'; }
-        s_hint_on = hint_env && paused && !D.active;
         /* v238 pause-screen watermark, only on the real pause menu. "paused" (world clock stopped) is also true
          * in cutscenes, so it is shown only if the pause menu was built shortly before or during this pause. */
         { static int was_paused; static ULONGLONG t_pause;
@@ -994,6 +1062,7 @@ static int menu_tick(HWND hwnd, unsigned bbw, unsigned bbh)
           was_paused = paused;
           const ULONGLONG built = g_pause_menu_built_ms;
           s_wm_on = paused && built && built + 2000 >= t_pause && !D.active && !g_fs_cutscene_open; }
+        s_hint_on = !D.active && ((hint_env && paused) || (g_pause_settings_out && s_wm_on));
         if (s_hint_on) {
             unsigned in = read_input(hwnd);   /* only polled while paused (XInput on empty slots is slow) */
             if ((in & IN_SELECT) && !sel_was) open = 1;
@@ -1121,7 +1190,7 @@ static void build_watermark(void)
 }
 static void build_hint(void)
 {
-    const char* t = "Back   Settings & Quit";
+    const char* t = "Back / F12   Settings and Quit";
     float sz = 22.0f, w = text_width(t, (int)strlen(t), sz), x1 = s_vw - 40.0f, x0 = x1 - w - 32.0f, y0 = 30.0f, y1 = y0 + 40.0f;   /* top-right: the game's pause screen keeps that black bar empty */
     float c0[4], c1[4], wt[4];
     rgba(c0, 0, 0, 0, 0.55f); rect(x0, y0, x1, y1, c0, c0, 0);
@@ -1445,6 +1514,7 @@ static void tr_hud_build(void)
 }
 /* local: comic skip. Black comes up in 350 ms, stays until the movie file is closed (at least 300, at most 5000 ms), then goes. */
 #include "rsx_tvpip.h"
+#include "rsx_ui_saves.h"
 static float s_skip_black, s_skip_hint;
 static int skip_tick(void)
 {
@@ -1534,7 +1604,7 @@ static void hf_frame(float ms)
 }
 /* rsx_pace.h: a picture goes to the screen, at this time in ms. Timed there and not while the overlay is drawn, which happens at a
  * different moment of every frame: the graph then showed differences the screen never had. */
-void uiov_frame_shown(double ms) { static double last = 0; if (last > 0) hf_frame((float)(ms - last)); last = ms; }
+void uiov_frame_shown(double ms) { extern volatile int g_win_min; static double last = 0; if (ms <= 0 || g_win_min) { last = 0; return; } /* minimized: no step to count */ if (last > 0) hf_frame((float)(ms - last)); last = ms; }
 static double s_fps_val = 0.0;
 static void fps_log(double v)   /* PS3_TELEM: how steady the shown number is, every 10 s */
 {
@@ -1713,8 +1783,9 @@ void uiov_render(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, D3D12_CPU_DES
     /* v194: settings menu / pause hint (when no system dialog is up) */
     if (!D.active && font_load()) {
         s_k = bbh / UIOV_VW_H; s_vw = bbw / s_k;
-        int want = s_menu_open ? 0 : tr_tick(hwnd, bbw, bbh);   /* F10 trainer page / active-cheat line */
-        if (!s_tr_open) want |= menu_tick(hwnd, bbw, bbh);
+        const int saves = us_tick(hwnd, bbw, bbh, dev);          /* the list of saves: nothing else opens over it */
+        int want = saves | (s_menu_open || U.open ? 0 : tr_tick(hwnd, bbw, bbh));   /* F10 trainer page / active-cheat line */
+        if (!s_tr_open && !U.open) want |= menu_tick(hwnd, bbw, bbh);
         want |= skip_tick();
         want |= tv_tick();
         if (want && gfx_init(dev, rtfmt)) {
@@ -1725,6 +1796,7 @@ void uiov_render(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, D3D12_CPU_DES
             skip_build();
             if (s_tr_open) build_trainer();
             else if (s_menu_open) build_menu();
+            else if (saves) { us_upload(cl); us_build(); }
             else { if (s_hint_on) build_hint(); if (s_wm_on) build_watermark(); else tr_hud_build(); }   /* v238 */
             fps_build();   /* v212 */
             if (s_nv) uiov_draw_list(cl, rtv, bbw, bbh);
@@ -1836,7 +1908,21 @@ static void uiov_draw_list(ID3D12GraphicsCommandList* cl, D3D12_CPU_DESCRIPTOR_H
     vbv.BufferLocation = s_vb[s_vbi]->lpVtbl->GetGPUVirtualAddress(s_vb[s_vbi]);
     vbv.SizeInBytes = s_nv * sizeof(UVert); vbv.StrideInBytes = sizeof(UVert);
     cl->lpVtbl->IASetVertexBuffers(cl, 0, 1, &vbv);
-    cl->lpVtbl->DrawInstanced(cl, s_nv, 1, 0, 0);
+    if (!s_us_nrng) { cl->lpVtbl->DrawInstanced(cl, s_nv, 1, 0, 0); return; }
+    /* the list of saves: some of the vertices use the texture with its pictures, some are only seen between its two lines */
+    const D3D12_RECT band = { 0, (LONG)(US_TOP * s_k + 0.5f), (LONG)bbw, (LONG)(US_BOT * s_k + 0.5f) }; unsigned at = 0;
+    for (int i = 0; i <= s_us_nrng; i++) {
+        const unsigned a = i < s_us_nrng ? s_us_rng[i].from : s_nv;
+        if (a > at) cl->lpVtbl->DrawInstanced(cl, a - at, 1, at, 0);
+        if (i == s_us_nrng) break;
+        const int pics = s_us_rng[i].how & US_PICS, clip = s_us_rng[i].how & US_CLIP; at = s_us_rng[i].to;
+        if (pics) { D3D12_GPU_DESCRIPTOR_HANDLE ph; RSX_D3D12_GPU_HEAP_START(s_us_heap)(s_us_heap, &ph); cl->lpVtbl->SetDescriptorHeaps(cl, 1, &s_us_heap); cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, ph); }
+        if (clip) cl->lpVtbl->RSSetScissorRects(cl, 1, &band);
+        cl->lpVtbl->DrawInstanced(cl, at - a, 1, a, 0);
+        if (clip) cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
+        if (pics) { cl->lpVtbl->SetDescriptorHeaps(cl, 1, &s_heap); cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, gh); }
+    }
+    s_us_nrng = 0;
 }
 
 #else  /* !_WIN32: no overlay; cellMsgDialog keeps its non-interactive behaviour */

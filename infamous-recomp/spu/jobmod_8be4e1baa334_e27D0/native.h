@@ -1,9 +1,12 @@
 /* local: native replacements for hot functions of jobmod_8be4e1baa334 (a mesh job: its visible-triangle compaction).
  * Hooked by ps3recomp/tools/spu_natives_apply.py; checked in game with SPU_NATIVE=2 (runtime/spu/spu_native.h).
  *
+ * ATOMIC 0x00006958 nat_8be4_add 0
  * NATIVE 0x00004030 nat_8be4_4030 0
  */
 #include "spu_native.h"
+#include "spu_native_add.h"
+SPU_NATIVE_ADD(nat_8be4_add, 0x6958)   /* the shared counters */
 
 /* 0x4030 (leaf, no stack frame), r3 = base of the job's work area:
  *   n     = word at base+0x211B4        (index count; triangles = n / 3, by the multiply-high below)

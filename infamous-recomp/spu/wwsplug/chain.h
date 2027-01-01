@@ -241,6 +241,29 @@ D4_INL cv ch_scale(cv k, cv v)
 
 void wwsplug04_rc_spu_func_00001EE8(spu_context* ctx);
 
+/* FX_TIME (d466_loop.h): two things in a step are a fixed amount, made for the game's 60 steps a second (30 pictures, 2 steps each). With more steps a
+ * second they happen more often, and the strap ends on Cole's back turned 3 to 4 times as fast at 230 pictures a second as at 30 (same movement replayed
+ * offline). Above 30 pictures a second both go by time; at 30 and below nothing changes, bit for bit.
+ *   the speed along a joint became the one of the joint before, all of it, in every step: now the share that belongs to the step's length
+ *   a joint that touches a ball is put 0.1 over it, falls back and touches again, a hop of the same size in every step: now a smaller one (ch_hop)
+ * k: this step's length in sixtieths of a second */
+static cv ch_hop(const uint8_t* bones, const uint8_t* lim, const cm* G, cv from, cv cur, float k)
+{
+    const cm b = cm_bone(bones + (CH_U32(lim + 20) << 6));
+    const cv c = _mm_add_ps(cv_rot(G, _mm_add_ps(cv_turn(b.x, b.y, b.z, _mm_setr_ps(d4_rf(lim), d4_rf(lim + 4), d4_rf(lim + 8), 0)), b.t)), G->t);
+    const float r = d4_mul(d4_rf(lim + 12), lt_len(cv_rot(G, b.x))), over = d4_sub(lt_len(_mm_sub_ps(cur, c)), r);
+    if (!(over > 0.07f && over < 0.13f)) return cur;       /* the strap lies on the ball between two joints: no hop there */
+    /* same length, same side, but only k * 0.1 over the ball */
+    const cv D = cv_xyz(_mm_sub_ps(from, c)), a = cv_xyz(_mm_sub_ps(cur, from));
+    const float dist = lt_len(D), len = lt_len(a), want = d4_add(r, d4_mul(0.1f, k));
+    if (LT_1E4 > dist || LT_1E4 > len) return cur;
+    const cv e1 = _mm_mul_ps(D, d4_sp(lt_rcp(dist))), side = _mm_fnmadd_ps(e1, d4_sp(lt_dot(a, e1)), a); const float sl = lt_len(side);
+    const float m = d4_mul(d4_sub(d4_mul(want, want), d4_add(d4_mul(dist, dist), d4_mul(len, len))), lt_rcp(d4_mul(d4_mul(2.0f, len), dist))), q = d4_fnms(m, m, 1.0f);
+    if (LT_1E4 > sl || LT_TINY > q) return cur;
+    const cv dir = _mm_fmadd_ps(e1, d4_sp(m), _mm_mul_ps(side, d4_sp(d4_mul(d4_mul(lt_rsqrt(q), q), lt_rcp(sl)))));
+    return cv_w(_mm_fmadd_ps(dir, d4_sp(len), from), cur);
+}
+
 #define CH_FRAME 1936u
 static __attribute__((noinline)) void nat_chain(spu_context* ctx)
 {
@@ -275,6 +298,7 @@ static __attribute__((noinline)) void nat_chain(spu_context* ctx)
     float kdamp = d4_mul(h, d4_neg(damp)), kdrag = d4_mul(h, d4_neg(drag));
     kdamp = -1.0f > kdamp ? -1.0f : kdamp; kdrag = -1.0f > kdrag ? -1.0f : kdrag;
     const cv keep = d4_sp(d4_add(1.0f, kdamp)), kdragv = d4_sp(kdrag), hpull = pull; (void)o;
+    const float k60 = d4_mul(h, 60.0f); const int bytime = fx_time() && k60 > 0.0f && k60 < 0.95f;
 
     for (int32_t i = 0; i < steps; i++) {
         cv pos = _mm_fmadd_ps(startspeed, d4_sp(d4_mul(h, d4_flt(i + 1 - steps))), start), speed = startspeed, dir = startdir, end = lastend;
@@ -314,7 +338,8 @@ static __attribute__((noinline)) void nat_chain(spu_context* ctx)
             const cv md = _mm_sub_ps(moved, pos); const float mq = lt_dot(md, md);
             const cv out = mq > LT_EPS ? _mm_mul_ps(md, d4_sp(lt_rsqrt(mq))) : _mm_setr_ps(1, 0, 0, 0), u = cv_xyz(out);
             const cv at = _mm_fmadd_ps(d4_sp(lt_len(end)), out, pos);
-            v = _mm_fmadd_ps(u, d4_sp(lt_dot(speed, u)), _mm_fnmadd_ps(u, d4_sp(lt_dot(v, u)), v));
+            if (bytime) v = _mm_fmadd_ps(u, d4_sp(d4_mul(k60, d4_sub(lt_dot(speed, u), lt_dot(v, u)))), v);
+            else v = _mm_fmadd_ps(u, d4_sp(lt_dot(speed, u)), _mm_fnmadd_ps(u, d4_sp(lt_dot(v, u)), v));
 
             /* the two angles, in the rest frame, against its own */
             const cm Ri = cm_inverse3(R.x, R.y, R.z);
@@ -343,7 +368,8 @@ static __attribute__((noinline)) void nat_chain(spu_context* ctx)
                     const int32_t si = (int32_t)ctx->image_id;
                     ctx->host_depth++; wwsplug04_rc_spu_func_00001EE8(ctx); spu_drain_call(ctx, 0x3D70u + rd); ctx->host_depth--; spu_img_restore(ctx, si);
                     g_spu_frag_delta = rd; ctx->gpr[0] = link; ctx->gpr[1]._u32[0] = sp + CH_FRAME;
-                    cur = lt_rv(A(sp + 0x60));
+                    const cv put = lt_rv(A(sp + 0x60));
+                    cur = bytime && lt_len(cv_xyz(_mm_sub_ps(put, cur))) > 0.0f ? ch_hop(ls + (aB & 0x3FFFFu), ls + (aLim & 0x3FFFFu), &G, pos, put, k60) : put;
                 }
             }
             d4_wq(A(aO + 16), _mm_castps_si128(v)); d4_wq(A(aO), _mm_castps_si128(cur));

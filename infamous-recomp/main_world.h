@@ -308,7 +308,7 @@ static void n_1DB8B8(ppu_context* c)
         for (uint32_t i = 0; (int32_t)i < (int32_t)rd32(B + 0x70); i++) {
             const uint32_t e = rd32(rd32(B + 0x78) + i * 4), h = e ? rd32(e + 4) : 0; if (!h) continue;
             uint32_t box = h + 0x110; if (who && !(c_vcall(c, who, 0x10) & 0xFF)) box = h + 0x130;
-            c->gpr[3] = box; line(p1, p2); func_0037A1B0(c); drain(c); if (!(c->gpr[3] & 0xFF)) continue;
+            c->gpr[3] = box; line(p1, p2); func_0037A1B0_nat(c); drain(c); if (!(c->gpr[3] & 0xFF)) continue;
             if (who) { c->gpr[4] = h; c_vcall(c, who, 0xC); }
             c->gpr[3] = h; c->gpr[4] = who; c->gpr[9] = 0x20; c->gpr[10] = tmp; line(a, b); func_001E06D0(c); drain(c); const uint32_t m = (uint32_t)c->gpr[3];
             for (uint32_t j = 0; (int32_t)j < (int32_t)m; j++) { const uint32_t w = name(G + 0x48, e); vm_write32(tmp + j * 32 + 0x18, w); vm_write32(tmp + j * 32 + 8, w); }

@@ -251,6 +251,9 @@ static int back_buffers_resize(void)
     if (s_d3d.readback_buf) { s_d3d.readback_buf->lpVtbl->Release(s_d3d.readback_buf); s_d3d.readback_buf = NULL; }
     return 1;
 }
+/* the lists of unmoving scenery stay through a switch: their entries are the game's own shapes and places, nothing in them has a size of
+ * ours. Emptied, they took 4-9 s to fill again, at 84 instead of 110 fps (LISTS_KEEP=0: as before) */
+static int lists_keep(void) { const char* const e = getenv("LISTS_KEEP"); return !e || *e != '0'; }
 static void gfx_res_apply(void)
 {
     const struct { float rs, os; u32 w, h, ow, oh; } o = { s_res_scale, s_out_scale, s_bbw, s_bbh, s_outw, s_outh };
@@ -271,7 +274,7 @@ static void gfx_res_apply(void)
     rsx_dlss_device_init(s_d3d.device, RBW, RBH, BBW, BBH);     /* the sizes that came out (nothing else the second time) */
     s_dlss_hk = rsx_dlss_hooks_on(); s_om_state = -1;
 #endif
-    if (RBW != rw || RBH != rh) { surf_drop(rw, rh); cull_block_reset(); pd_empty("render size changed"); }
+    if (RBW != rw || RBH != rh) { surf_drop(rw, rh); cull_block_reset(); if (!lists_keep()) pd_empty("render size changed"); }
     { u32 a[2] = { 256u, 256u }, b[2] = { 896u, 512u }; res_scale_dims(&a[0], &a[1]); res_scale_dims(&b[0], &b[1]);
       if (a[1] != mm[1] || b[1] != bm[1]) { surf_drop(mm[0], mm[1]); surf_drop(bm[0], bm[1]); } }
     shared_depth_make();
@@ -295,7 +298,7 @@ static __declspec(noinline) void gfxset_tick(void)
         const int on = s_gs_shadows;
         if (on >= 0) { s_shadows_v = on; s_shadow_lit_v = on ? s_gs_lit0 : 1; }
         const u32 d = s_gs_shdim, was = s_shd_dim;
-        if (d != was) { surf_drop(was, was); s_shd_dim = d; sd_empty("shadow map size changed"); shadow_cull_tick();
+        if (d != was) { surf_drop(was, was); s_shd_dim = d; if (!lists_keep()) sd_empty("shadow map size changed"); shadow_cull_tick();
             fprintf(stderr, "[SHADOW] shadow maps %ux%u (SHADOW_RES)%c", d, d, 10); }
     }
     if ((p & GS_BUFS) && s_gs_nbuf != s_nbuf) {

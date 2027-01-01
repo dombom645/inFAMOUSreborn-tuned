@@ -130,7 +130,7 @@ inline uint32_t r_do(ppu_context* c, uint32_t t)
 }
 void r_tasks(ppu_context* c, uint32_t G, uint32_t L)
 {
-    const uint32_t H = rd32(G - 0x8000), n = rd32(L + 8); auto push = [&] { c->gpr[3] = H; func_00362588(c); drain(c); }; auto pop = [&] { c->gpr[3] = H; func_00362820(c); drain(c); }; auto give = [&](uint32_t p) { c->gpr[3] = H; c->gpr[4] = p; func_00361CE8(c); drain(c); };
+    const uint32_t H = rd32(G - 0x8000), n = rd32(L + 8); auto push = [&] { c->gpr[3] = H; func_00362588_nat(c); drain(c); }; auto pop = [&] { c->gpr[3] = H; func_00362820_nat(c); drain(c); }; auto give = [&](uint32_t p) { c->gpr[3] = H; c->gpr[4] = p; func_00361CE8(c); drain(c); };
     push(); const uint32_t A = fx_alloc(c, H, 4 * n, 16); push(); const uint32_t B = fx_alloc(c, H, 4 * n, 16); for (uint32_t i = 0; (int32_t)i < (int32_t)n; i++) wk_w32(B + 4 * i, 0xFFFFFFFFu);
     const uint32_t C = fx_alloc(c, H, 4 * n, 16), S = fx_alloc(c, H, 0x80, 16), I = rd32(L + 4); uint32_t m = 0, sp = 0;
     for (uint32_t i = 0; (int32_t)i < (int32_t)n; i++) {
@@ -250,22 +250,22 @@ static void n_20A340(ppu_context* c)
     const uint32_t R = (uint32_t)c->gpr[3], G = r_toc(c, -0x7CC0), S = R + 0xDC, H = rd32(G - 0x7FF8); const uint64_t how = c->gpr[4]; const int32_t old = (int32_t)c->gpr[5], nw = (int32_t)c->gpr[6], tot = old + nw; const uint32_t ob = 12u * (uint32_t)old, nb = 12u * (uint32_t)nw; JFrame f(c, 0x1D0); const uint32_t grid = f.b + 0xB0;
     const float big = rdf(rd32(G - 0x7FA0) + 0x28), zero = rdf(G - 0x7FB8); V lo = _mm_set1_ps(big), hi = _mm_set1_ps(-big); auto call = [&](void (*fn)(ppu_context*), uint32_t a, uint32_t b = 0) { c->gpr[3] = a; c->gpr[4] = b; fn(c); drain(c); };
     { const uint32_t p0 = rd32(S) + ob, p1 = p0 + nb; for (uint32_t p = p0; p < p1; p += 24) { const uint32_t b = rd32(p + 8); hi = w_max(hi, ldg(b + 16)); lo = w_min(lo, ldg(b)); } }
-    c_stv(f.b + 0xA0, hi); c_stv(f.b + 0x90, lo); call(func_00362588, H); c->gpr[3] = grid; c->gpr[4] = R; c->gpr[5] = how; c->gpr[6] = (uint64_t)(int64_t)(tot / 2); c->gpr[7] = f.b + 0x90; func_0020DCE8(c); drain(c);
+    c_stv(f.b + 0xA0, hi); c_stv(f.b + 0x90, lo); call(func_00362588_nat, H); c->gpr[3] = grid; c->gpr[4] = R; c->gpr[5] = how; c->gpr[6] = (uint64_t)(int64_t)(tot / 2); c->gpr[7] = f.b + 0x90; func_0020DCE8(c); drain(c);
     { const uint32_t p0 = rd32(S), p1 = p0 + ob; for (uint32_t p = p0; p < p1; p += 12) { if (p + 72 < p1) w_pre(rd32(p + 68)); if (!rd8(p)) call(func_0020D890, grid, rd32(p + 8)); } }
     { const uint32_t p0 = rd32(S) + ob, p1 = p0 + nb; for (uint32_t p = p0; p < p1; p += 24) { const uint32_t b = rd32(p + 8); call(func_0020E2A0, grid, b); call(func_0020D890, grid, b); } }
     for (uint32_t ax = 0; ax < 3; ax++) {
         const uint32_t row = rd32(S + 16 * ax), at = 0x70 + 4 * ax; c->gpr[3] = row + ob; c->gpr[4] = row + ob + nb; c->gpr[5] = (uint64_t)(int64_t)nw; c->gpr[6] = rd32(G - 0x7EE8); func_004A8828(c); drain(c); auto note = [&](uint32_t p, int32_t k) { r_w16(rd32(p + 8) + at + 2 * rd8(p), (uint32_t)k); };
         if (!old) { for (int32_t i = 0; i < nw; i++) note(row + ob + 12 * (uint32_t)i, i); continue; }
-        call(func_00362588, H); uint32_t d = rd32(G - 0x7EE4), buf; if (d & 1) d = rd32(rd32(H) + d - 1);
+        call(func_00362588_nat, H); uint32_t d = rd32(G - 0x7EE4), buf; if (d & 1) d = rd32(rd32(H) + d - 1);
         if (rd32(d) == PGM(0x361EC0)) { buf = fx_alloc(c, H, 12u * (uint32_t)tot, 16); c->gpr[3] = buf; c->gpr[4] = row; c->gpr[5] = 12u * (uint32_t)tot; func_00447DAC_nat(c); drain(c); }
         else { vm_write32(f.b + 0x7C, 12u * (uint32_t)tot); vm_write32(f.b + 0x80, 16); c->gpr[3] = H; c->gpr[4] = f.b + 0x7C; c->gpr[5] = row; r_opd(c, d); buf = (uint32_t)c->gpr[3]; }
         uint32_t a = buf, b = buf + ob, to = row; const uint32_t ae = b, be = b + nb; int32_t k = 0;
         while (a < ae && b < be) { uint32_t& t = r_after(a, b, zero) ? b : a; if (a + 108 < ae) w_pre(rd32(a + 104) + at); note(t, k++); r_cp12(to, t); t += 12; to += 12; }
         if (a < ae) { c->gpr[3] = to; c->gpr[4] = a; c->gpr[5] = ae - a; func_00447DAC_nat(c); drain(c); } else if (b < be) { c->gpr[3] = to; c->gpr[4] = b; c->gpr[5] = be - b; func_00447DAC_nat(c); drain(c); }
         for (; k < tot; k++, to += 12) { if (k + 8 < tot) w_pre(rd32(to + 104) + at); note(to, k); }
-        call(func_00362820, H);
+        call(func_00362820_nat, H);
     }
-    call(func_00362820, H);
+    call(func_00362820_nat, H);
 }
 static void n_20AB18(ppu_context* c)   /* a body: +98 list of those that moved, +A8 whose it is, +AC its pairs {next, pair, other}, +B4 how often it moved, +B2 in the list of this round */
 {

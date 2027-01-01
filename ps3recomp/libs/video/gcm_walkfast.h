@@ -28,7 +28,7 @@ extern int rsx_walk_fast(void);
 
 enum { WF_BAD = 1, WF_BE = 2, WF_DRAW = 4, WF_IA = 8, WF_IMM = 16, WF_TC = 32, WF_SD = 64 };
 enum { WO_GEN = 0, WO_BE, WO_DIA, WO_VOFF, WO_TEX, WO_TEX3, WO_IXA, WO_IXD, WO_SD };
-static u8 s_wf_cls[CP_NREG + 1], s_wf_op[CP_NREG + 1]; static u16 s_wf_next[CP_NREG + 1]; static int s_wf_init;
+static u8 s_wf_cls[CP_NREG + 1], s_wf_op[CP_NREG + 1]; static u16 s_wf_next[CP_NREG + 1], s_wf_next2[CP_NREG + 1]; static int s_wf_init;
 #define WF_NPEND 32768u
 typedef struct { u32 lane, n; const u8* p; } WfPend;
 static WfPend s_wf_pend[WF_NPEND]; static u32 s_wf_np;
@@ -56,12 +56,32 @@ static void wf_init(void)
     u32 nx = CP_NREG;
     for (u32 i = CP_NREG; i-- > 0; ) { if (s_wf_cls[i]) nx = i; s_wf_next[i] = (u16)nx; }
     s_wf_next[CP_NREG] = CP_NREG;
+    nx = CP_NREG; for (u32 i = CP_NREG; i-- > 0; ) { if (s_wf_cls[i] & ~WF_IMM) nx = i; s_wf_next2[i] = (u16)nx; }   /* relay 20 */
+    s_wf_next2[CP_NREG] = CP_NREG;
     s_wf_init = 1;
 }
 static __forceinline void wf_rec(u32 idx, u32 v)
 {
     if (s_cp_stamp[idx] != s_cp_seg) { s_cp_stamp[idx] = s_cp_seg; s_wf_old[s_cp_nlist] = s_cp_val[idx]; s_cp_list[s_cp_nlist++] = idx; }
     s_cp_val[idx] = v;
+}
+/* relay 20: n registers from idx on. A texture unit's seven or eight words were recorded one by one; mostly this chunk has written them before */
+static __forceinline void wf_recn(u32 idx, u32 n, const u8* p)
+{
+    u32 i = 0;
+#ifdef GCM_TC_VEC_X86
+    if (n >= 4u) {
+        const __m128i sw = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12), sg = _mm_set1_epi32((int)s_cp_seg);
+        for (;;) {
+            const __m128i t = _mm_xor_si128(_mm_loadu_si128((const __m128i*)(s_cp_stamp + idx + i)), sg);
+            if (_mm_testz_si128(t, t)) _mm_storeu_si128((__m128i*)(s_cp_val + idx + i), _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(p + 4u * i)), sw));
+            else for (u32 k = 0; k < 4u; k++) wf_rec(idx + i + k, gcm_read_be32_direct(p + 4u * (i + k)));
+            i += 4u; if (i == n) return;
+            if (i + 4u > n) i = n - 4u;                             /* the last ones once more with the ones before: the same words */
+        }
+    }
+#endif
+    for (; i < n; i++) wf_rec(idx + i, gcm_read_be32_direct(p + 4u * i));
 }
 static void wf_undo(void)
 {
@@ -83,11 +103,33 @@ static __attribute__((noinline)) u32 wf_pd_n(const u8* p, u32 count)
     return h.words + h.item * n == count ? n : 0;
 }
 static u32 s_wf_slack;   /* TIGHT_ROOM: the part of the chunk's bound its lists do not need as lists */
-static __attribute__((noinline)) u32 wf_sd_room(const u8* p, u32 count)
+static __attribute__((noinline)) u32 wf_sd_count(const u8* p, u32 count)
 {
     const u32 n = wf_sd_n(p, count); u32 r = 0;
     if (!n) { const u32 m = wf_pd_n(p, count); PdHead h; if (m) pd_head(&h, p + 4); for (u32 k = 0; k < m; k++) { const u32 i = gcm_read_be32_direct(h.items + 4u * h.item * k) & ~SD_PULL; if (i < PD_ENTS) r += g_pd_blk[i]; } return r; }
     for (u32 k = 0; k < n; k++) { const u32 i = gcm_read_be32_direct(p + 4u * (SD_HEAD_WORDS + k)) & ~SD_PULL; if (i < SD_ENTS) r += g_sd_blk[i]; }
+    return r;
+}
+/* the same from the list's head, where the writer has left it (relay 20). WALK_ROOMCHK=1: both, compared. LIVE_AB sw:524288 = counted */
+static int s_wf_roomchk = -1; static volatile LONG s_wf_roomn, s_wf_roombad, s_wf_roomnone;
+static __attribute__((noinline, cold)) u32 wf_room_check(const u8* p, u32 count, u32 r, int said)
+{
+    if (s_wf_roomchk < 0) { const char* e = getenv("WALK_ROOMCHK"); s_wf_roomchk = e && *e == '1'; if (!s_wf_roomchk) return said ? r : wf_sd_count(p, count); }
+    const u32 c = wf_sd_count(p, count); if (!said) { InterlockedIncrement(&s_wf_roomnone); return c; }
+    if (r != c && InterlockedIncrement(&s_wf_roombad) <= 20) fprintf(stderr, "[WALK_ROOM] DIFFERENCE: the head says %u, counted %u (%08X, %u words)%c", r, c, gcm_read_be32_direct(p), count, 10);
+    if (InterlockedIncrement(&s_wf_roomn) % 1000000 == 0) fprintf(stderr, "[WALK_ROOM] %ld lists compared, %ld DIFFER, %ld without a number%c", s_wf_roomn, s_wf_roombad, s_wf_roomnone, 10);
+    return c;
+}
+static __forceinline u32 wf_sd_room(const u8* p, u32 count)
+{
+    extern volatile int g_lab_sw; const u32 w = gcm_read_be32_direct(p), n = w & 0xFFFFu; u32 r = 0; int said = 0;
+    if (__builtin_expect(g_lab_sw & 524288, 0)) return wf_sd_count(p, count);
+    if ((w & 0xFFFF0000u) == SD_LIST) { if (count > SD_HEAD_WORDS && n == count - SD_HEAD_WORDS) { r = gcm_read_be32_direct(p + SD_ROOM_AT); said = (r & 0xFFFC0000u) == SD_ROOM; r &= 0x3FFFFu; } else said = 1; }
+    else if ((w & 0xFFFF0000u) == PD_LIST && count >= PD_HEAD_MIN + 1u) {
+        const u32 f = (u32)p[4 + PDH_FLAGS] << 8 | p[5 + PDH_FLAGS], q = f >> PD_ROOM_SH;
+        if (!n || pd_head_words(f) + ((f & PDF_ONE) ? 1u : PD_ITEM_WORDS) * n != count) said = 1; else { said = q - 1u < 4094u; r = q - 1u; }
+    } else said = 1;                                     /* no list */
+    if (__builtin_expect(!said || s_wf_roomchk, 0)) return wf_room_check(p, count, r, said);
     return r;
 }
 static __attribute__((noinline)) void wf_sd(rsx_state* st, const u8* p, u32 count, u32 touched, int* same, u32* nbeg, u32* nvert)
@@ -105,13 +147,15 @@ static __attribute__((noinline)) void wf_sd(rsx_state* st, const u8* p, u32 coun
     if (g_wf_ops.list && g_wf_ops.list(st, p + 4, n)) { *nbeg += n; *nvert += 128u * wf_sd_room(p, count); return; }
     *same = 0; rsx_cp_spill(); rsx_sd_expand(st, p + 4, n); *same = 0;
 }
+/* relay 20: LIVE_AB sw:524288 = as before */
+#define WF_OLD20() __builtin_expect(g_lab_sw & 524288, 0)
 /* needs an empty open segment (after cp_close). -1 = taken: registers are recorded, constants noted (wf_consts); else the CPF_ reason, nothing changed */
 static int wf_take(u32 tgt, u32 put, u32* nwords, u32* ndraw)
 {
-    extern uint8_t* vm_base;
+    extern uint8_t* vm_base; extern volatile int g_lab_sw;
     if (__builtin_expect(!s_wf_init, 0)) wf_init();
     u32 io = tgt, nw = 0, nd = 0, nj = 0, inb = 0, pg = 0xFFFFFFFFu; const u8* pb = NULL; int why;
-    s_wf_np = 0; s_wf_nside = 0; s_wf_slack = 0;
+    s_wf_np = 0; s_wf_nside = 0; s_wf_slack = 0; const int old20 = WF_OLD20();
 #define WF_FAIL(r) do { why = (r); goto fail; } while (0)
     for (;;) {
         if (__builtin_expect((io >> 20) != pg, 0)) {
@@ -120,6 +164,7 @@ static int wf_take(u32 tgt, u32 put, u32* nwords, u32* ndraw)
         }
         if (__builtin_expect(io == put, 0)) WF_FAIL(CPF_PARK);
         const u8* const h = pb + (io & 0xFFFFFu); const u32 w = gcm_read_be32_direct(h), type = w >> 29;
+        if (__builtin_expect(!(w & 0xA000E003u) && (w & 0x1FFC0000u) != 0 && !old20, 1)) goto packet;   /* relay 20: words for the 3D object, one test for the six below */
         if (__builtin_expect(type != 0 && type != 2, 0)) {
             if ((w & 0xFFFFFF00u) == GCM_FLIP_NOTE || (w & 0xFFFF0000u) == 0xFEAD0000u) WF_FAIL(CPF_FLIP);
             if (type == 1) {
@@ -134,10 +179,11 @@ static int wf_take(u32 tgt, u32 put, u32* nwords, u32* ndraw)
         }
         if (w == 0x00020000u) break;
         if (__builtin_expect((w & 3u) == 2u, 0)) WF_FAIL(CPF_CALL);
-        const u32 count = (w >> 18) & 0x7FFu, a = (w & 0x1FFCu) >> 2;
         if (__builtin_expect((w >> 13) & 7u, 0)) WF_FAIL(CPF_SUBCH);
+        if (!((w >> 18) & 0x7FFu)) { nw++; if (nw > (1u << 21)) WF_FAIL(CPF_LONG); io += 4u; continue; }
+    packet:;
+        const u32 count = (w >> 18) & 0x7FFu, a = (w & 0x1FFCu) >> 2;
         nw += 1u + count;
-        if (!count) { if (nw > (1u << 21)) WF_FAIL(CPF_LONG); io += 4u; continue; }
         const u8* p = h + 4;
         if (__builtin_expect((io >> 20) != ((io + 4u * count) >> 20), 0)) {
             if (!gcm_io2ea(io + 4u) || !gcm_io2ea(io + 4u * count)) WF_FAIL(CPF_UNMAPPED);
@@ -149,8 +195,11 @@ static int wf_take(u32 tgt, u32 put, u32* nwords, u32* ndraw)
         const u32 b = type == 0 ? a + count - 1u : a;
         if (__builtin_expect(b >= CP_NREG, 0)) WF_FAIL(CPF_METHOD);
         if (s_wf_next[a] > b) {                                         /* plain registers */
-            if (type == 0) for (u32 i = 0; i < count; i++) wf_rec(a + i, gcm_read_be32_direct(p + 4u * i));
+            if (type == 0) { if (!old20) wf_recn(a, count, p); else for (u32 i = 0; i < count; i++) wf_rec(a + i, gcm_read_be32_direct(p + 4u * i)); }
             else wf_rec(a, gcm_read_be32_direct(p + 4u * (count - 1u)));
+        } else if (type == 0 && s_wf_next2[a] > b && !old20) {           /* texture units: plain, but vertex data between begin and end */
+            if (inb) WF_FAIL(CPF_IMM);
+            wf_recn(a, count, p);
         } else if (type == 0 && a >= (0x1F00u >> 2) && b < (0x1F80u >> 2)) {
             const u32 ld = s_cp_val[0x1EFCu >> 2];
             if (ld < RSX_MAX_VERTEX_CONSTANTS) {
@@ -169,6 +218,10 @@ static int wf_take(u32 tgt, u32 put, u32* nwords, u32* ndraw)
                 if (s_wf_np == WF_NPEND) WF_FAIL(CPF_LONG);
                 WfPend* const q = &s_wf_pend[s_wf_np++]; q->lane = ld * 4u; q->n = n; q->p = p + 4;
             }
+        } else if ((type == 2 || count == 1u) && s_wf_cls[a] == WF_DRAW && !old20) {   /* one register, the commonest two: index runs, */
+            nd += type == 2 ? count : 1u;
+        } else if ((type == 2 || count == 1u) && s_wf_cls[a] == WF_BE && !old20) {     /* begin and end */
+            inb = gcm_read_be32_direct(p + 4u * (count - 1u)) != 0;
         } else {                                                        /* word by word */
             int dr = 0, ia = 0;
             for (u32 i = 0; i < count; i++) {

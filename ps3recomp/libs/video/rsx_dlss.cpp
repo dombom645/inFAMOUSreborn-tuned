@@ -258,8 +258,7 @@ float s_prev_cam[16]; int s_prev_cam_valid = 0;
  * two frames is how far every STATIC object's c259 (its position relative to the camera) shifted: t_prev - t_cur.
  * Objects are matched across frames by program, material, vertex count and orientation (c256..c258); the shift
  * most of them agree on wins, so moving cars and people do not disturb it. */
-struct CamVote { uint64_t h; uint32_t n; float raw[16]; float m[16]; float zs, zo; };   /* raw = c263..c266 as they were */
-#include "rsx_dlss_cam.h"   /* ObjT, ObjTab, cam_move */
+#include "rsx_dlss_cam.h"   /* CamVote, CamSet, ObjT, ObjTab, cam_move */
 
 /* What one recording thread saw. The FIFO walker and the chunk workers (CHUNK_PAR) translate draws at the same time,
  * each into its own RecT; rsx_dlss_handoff joins them on the walker's thread while every worker is idle. */
@@ -268,7 +267,7 @@ struct alignas(128) RecT {   /* a cache line pair of its own: several threads wr
     std::vector<uint32_t> comp;                           /* record indices of possible composites in this batch */
     std::vector<uint32_t> ovl;                            /* ... and of full-screen overlays */
     std::vector<std::pair<uint32_t, uint32_t>> zeta;      /* depth surface, draws */
-    std::vector<CamVote> cams; size_t cam_last = 0;
+    CamSet cams;
     std::vector<ObjT> objs;
 };
 std::mutex s_recs_mx;
@@ -311,17 +310,7 @@ void cam_note(RecT& R, const uint32_t* cuse, const float* c, uint32_t vs_hash, u
     static_assert(256 / 32 == 8, "c256.. are the low bits of word 8");
     const uint32_t u = cuse[8];
     if ((u >> 7 & 15u) == 15u) {                           /* c263..c266 */
-        const float* const m = c + 263 * 4;
-        size_t k0 = R.cam_last;                            /* nearly always the draw before's camera */
-        if (k0 >= R.cams.size() || memcmp(R.cams[k0].raw, m, 64))
-            for (k0 = 0; k0 < R.cams.size() && memcmp(R.cams[k0].raw, m, 64); k0++) {}
-        if (k0 == R.cams.size()) {   /* columns c263..c266 -> row-major rows; z lane through the draw's viewport epilogue */
-            CamVote v; v.h = fnv(m, 64); v.n = 0; memcpy(v.raw, m, 64);
-            for (int r = 0; r < 4; r++) for (int k = 0; k < 4; k++) v.m[r * 4 + k] = m[k * 4 + r];
-            v.zs = zs; v.zo = zo;
-            R.cams.push_back(v);
-        }
-        R.cams[k0].n++; R.cam_last = k0;
+        R.cams.note(c + 263 * 4, zs, zo);
     }
     if ((u & 15u) == 15u && c[259 * 4 + 3] == 1.0f) {      /* c256..c259 */
         const uint64_t h = hash48(c + 256 * 4, mix((uint64_t)vs_hash << 32 | fp_addr, vcount ^ 0x2D358DCCAA6C78A5ull));   /* orientation/scale columns */
@@ -334,21 +323,18 @@ void cam_note(RecT& R, const uint32_t* cuse, const float* c, uint32_t vs_hash, u
 void cam_finish(Batch& b)
 {
     b.cam_valid = 0; b.delta_valid = 0;
-    std::vector<CamVote> cams; size_t nobj = 0;
+    static CamSet cams; size_t nobj = 0; cams.clear();
     for (RecT* R : s_recs) {
-        nobj += R->objs.size();
-        for (const CamVote& v : R->cams) {
-            size_t i = 0; while (i < cams.size() && cams[i].h != v.h) i++;
-            if (i == cams.size()) cams.push_back(v); else cams[i].n += v.n;
-        }
+        nobj += R->objs.size(); cams.join(R->cams);
         for (const ObjT& o : R->objs) s_obj_cur->add(o);
-        R->cams.clear(); R->cam_last = 0; R->objs.clear();
+        R->cams.clear(); R->objs.clear();
     }
     const CamVote* best = nullptr; uint32_t total = 0;
-    for (const CamVote& v : cams) { total += v.n; if (!best || v.n > best->n) best = &v; }
+    for (const CamVote& v : cams.v) { total += v.n; if (!best || v.n > best->n) best = &v; }
     if (best && best->n >= 20 && best->n * 4 >= total) {
-        memcpy(b.cam, best->m, sizeof b.cam);
-        for (int k = 0; k < 4; k++) b.cam[8 + k] = best->zs * best->m[8 + k] + best->zo * best->m[12 + k];   /* GL z -> D3D z */
+        float m[16]; for (int r = 0; r < 4; r++) for (int k = 0; k < 4; k++) m[r * 4 + k] = best->raw[k * 4 + r];   /* columns c263..c266 -> row-major rows */
+        memcpy(b.cam, m, sizeof b.cam);                      /* z lane through the draw's viewport epilogue */
+        for (int k = 0; k < 4; k++) b.cam[8 + k] = best->zs * m[8 + k] + best->zo * m[12 + k];   /* GL z -> D3D z */
         b.cam_valid = 1;
     }
     if (s_obj_prev_valid) {
@@ -1930,7 +1916,7 @@ static int watch_want(void) { hd_init(); return g_hide_on && !g_hide_rest && !(g
 static void notes_clear(void)
 {
     s_rec = Batch(); s_exec = Batch();
-    for (RecT* R : s_recs) { R->qualifying = R->last_q = 0; R->comp.clear(); R->ovl.clear(); R->zeta.clear(); R->cams.clear(); R->cam_last = 0; R->objs.clear(); }
+    for (RecT* R : s_recs) { R->qualifying = R->last_q = 0; R->comp.clear(); R->ovl.clear(); R->zeta.clear(); R->cams.clear(); R->objs.clear(); }
     s_hist_ok = 0; s_prev_cam_valid = 0; s_obj_prev_valid = 0; s_zsnap = 0;
 }
 extern "C" int rsx_dlss_watch_due(void) { return watch_want() != s_watch; }

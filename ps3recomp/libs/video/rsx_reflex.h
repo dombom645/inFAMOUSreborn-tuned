@@ -54,6 +54,18 @@ static void rx_mark(int type, u32 frame)
 static double s_rx_t0[64]; static double s_rx_waits = 0, s_rx_w3[3]; static volatile double s_rx_slept, s_rx_drv; static volatile u32 s_rx_nin; static volatile LONG s_rx_seq = 0;
 static struct { u32 frame; double wait, period; } s_rx_done;
 static int s_rx_first = 1, s_rx_rfirst = 1; static double s_rx_own = 0; static u32 s_rx_nb = 0;   /* the batch being handed over / drawn is the first of its frame */
+/* the window is minimized (rsx_winmin.h): no marks and no sleep in the driver, nothing reaches the screen. rx_done sees the last shown frame
+ * again and again and learns nothing, so rx_jit does not sleep, and afterwards the steps from before still count */
+static int rx_none1(void* d) { (void)d; return 0; }
+static int rx_none2(void* d, void* m) { (void)d; (void)m; return 0; }
+static void rx_rest(int on)   /* render thread, as rx_open */
+{
+    static int (*sleep_)(void*) = NULL; static int (*mark_)(void*, void*) = NULL;
+    static u32 shown = 0; if (on) { s_rx_batch = shown; s_rx_waits = 0; } else shown = s_rx_batch;
+    if (s_rx_st <= 0 || on == (mark_ != NULL)) return;
+    if (on) { sleep_ = s_nv_sleep; mark_ = s_nv_mark; s_nv_sleep = rx_none1; s_nv_mark = rx_none2; }
+    else { s_nv_sleep = sleep_; s_nv_mark = mark_; sleep_ = NULL; mark_ = NULL; }
+}
 static void rx_wait(int what, double ms)   /* walker while the render thread is idle, or the render thread */
 {
     s_rx_w3[what] += ms;

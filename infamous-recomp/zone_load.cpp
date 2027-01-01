@@ -910,6 +910,7 @@ static void spawn_stats(void)
  * walks into freed memory (a player's crash on buying the first bolt upgrade, 2026-12-20). One indivisible add fixes it.
  * Test: MOV_REF=0 = the game's plain way, MOV_REF_DELAY=<us> = wait a random time up to this between the read and
  * the write (with 1: before the add); MOV_REF_SIDE=-1 / 1 = only when taking away / only when adding. */
+static bool is_movie(uint32_t o) { return g32(o) == g32(g32(PGM(0x0078BFC0u) - 0x7D5C) - 0x7F34); }   /* its table of functions */
 extern "C" uint32_t ps3_movref(uint32_t ea, int d)
 {
     static const int mode = getenv("MOV_REF") ? atoi(getenv("MOV_REF")) : 1;
@@ -917,7 +918,7 @@ extern "C" uint32_t ps3_movref(uint32_t ea, int d)
     static const int side = getenv("MOV_REF_SIDE") ? atoi(getenv("MOV_REF_SIDE")) : 0;
     volatile long* p = (volatile long*)(vm_base + ea);
     const long o = *p;
-    const int w = (us && (!side || side == d)) ? (int)(__rdtsc() / 64 % (unsigned)us) : 0;
+    const int w = (us && (!side || side == d) && is_movie(ea - 4)) ? (int)(__rdtsc() / 64 % (unsigned)us) : 0;
     if (w) { LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a); do { _mm_pause(); QueryPerformanceCounter(&b); } while ((b.QuadPart - a.QuadPart) * 1000000 < f.QuadPart * w); }
     if (!mode) {
         static volatile long nlog = 0;
@@ -932,6 +933,21 @@ extern "C" uint32_t ps3_movref(uint32_t ea, int d)
     }
 }
 
+/* The same in code that every kind of object goes through: scripts that hold a video (main_script.h: the TVs do it all the time), and the
+ * list of the open videos, where all behind the one that leaves move up, each with +1 and -1. Test: MOV_REF_SCRIPT=0 = the game's plain
+ * way here, MOV_REF_DELAY=<us> then waits between the read and the write (videos only). (0, 0) asks: the plain way? */
+extern "C" uint32_t ps3_movref_script(uint32_t ea, int d)
+{
+    static const bool plain = getenv("MOV_REF_SCRIPT") && atoi(getenv("MOV_REF_SCRIPT")) == 0;
+    static const int us = getenv("MOV_REF_DELAY") ? atoi(getenv("MOV_REF_DELAY")) : 0;
+    if (!plain) return ea ? ps3_movref(ea, d) : 0;
+    if (!ea) return 1;
+    volatile long* p = (volatile long*)(vm_base + ea); const long o = *p;
+    if (us && is_movie(ea - 4)) { LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a); do { _mm_pause(); QueryPerformanceCounter(&b); } while ((b.QuadPart - a.QuadPart) * 1000000 < f.QuadPart * us); }
+    static volatile long nlog = 0;
+    if (*p != o && InterlockedIncrement(&nlog) <= 200) fprintf(stderr, "[MOVREF] lost change: video %08X count %u -> %u meanwhile, this thread writes %u\n", ea - 4, _byteswap_ulong(o), _byteswap_ulong(*p), _byteswap_ulong(o) + d);
+    const uint32_t v = _byteswap_ulong((uint32_t)o) + d; *p = (long)_byteswap_ulong(v); return v;
+}
 /* ---- 2026-12-20 sewer: safety for a waiting entry the loader no longer visits ------------------------------------
  * Top of every loader turn (func_0009D0D8). A split entry normally goes on within a frame or two (func_000A84F8). If
  * nothing came back to it for 0.5 s: a zone still waiting (state 0x11) is finished here in one go, as the original

@@ -10,6 +10,7 @@
  * MAIN_NATIVE=0 off, 2 = check in the game: do a run, note the results, undo it, let the original do it, compare. LIVE_AB opt bit 262144 = off. */
 int g_script_off = 0; uint32_t g_script_cnt[256], g_script_trace = 0, g_script_nat = 0;   /* off / counters: script_fuzz.h */
 extern "C" int g_spawn_on; static int nat_on();   /* main_native.cpp */
+extern "C" uint32_t ps3_movref_script(uint32_t ea, int d);   /* zone_load.cpp */
 void func_00296250(ppu_context*); void func_00296710(ppu_context*); void func_00292868(ppu_context*);
 PORT_LOCAL_NS {
 struct ScW { uint32_t ea; uint8_t was, now; };
@@ -37,11 +38,14 @@ template <bool CHK> struct Script {
         if (CHK) { stop = true; return; }
         flush(); ctx->gpr[3] = r3; ctx->gpr[4] = r4; ctx->gpr[5] = r5; ctx->lr = PGM(0x000DF298); f(ctx); drain(ctx); sp = rd32(T + 0x28); called = true;
     }
+    /* a video (menus, TVs): the thread that loads videos changes its use count too, so a plain read, add, write can lose one of the two */
+    bool video(uint32_t v) const { return rd32(v) == rd32(rd32(PGM(0x0078BFC0u) - 0x7D5C) - 0x7F34); }
     uint32_t pool() const { return rd32(rd32((uint32_t)ctx->gpr[2] - 0x7A24) - 0x8000); }   /* +20 free entries, +3C how many are used */
     void take(uint32_t p, uint32_t type)   /* func_00296250: one more user of the object that p points to */
     {
         if (type != 2 && type != 3 && type != 6) { call(func_00296250, p, type); return; }
         const uint32_t v = rd32(p); if (!v) return;
+        if (type == 2 && video(v)) { if (CHK) stop = true; else ps3_movref_script(v + 4, 1); return; }
         if (type != 3) { const uint32_t a = type == 2 ? v + 4 : v; w32(a, rd32(a) + 1); return; }
         const uint32_t H = v + 8, n = rd32(H + 4);   /* func_0037CC78 */
         if (!rd32(H)) { w32(H, p); return; }
@@ -53,6 +57,7 @@ template <bool CHK> struct Script {
     {
         if (type != 2 && type != 3 && type != 6) { call(func_00296710, p, type); return; }
         const uint32_t v = rd32(p); if (!v) return;
+        if (type == 2 && video(v)) { if (!CHK && ps3_movref_script(0, 0)) { if (ps3_movref_script(v + 4, -1)) return; vm_write32(v + 4, 1); } call(func_00296710, p, type); return; }
         if (type != 3) { const uint32_t a = type == 2 ? v + 4 : v, c = rd32(a) - 1; if (!c) call(func_00296710, p, type); else w32(a, c); return; }
         const uint32_t H = v + 8, n = rd32(H + 4); uint32_t mv = 0;   /* func_0037CA98: the newest pointer takes the place of p */
         if (n) for (uint32_t k = 0; k < 12 && !mv; k += 4) { mv = rd32(n + k); w32(n + k, 0); }

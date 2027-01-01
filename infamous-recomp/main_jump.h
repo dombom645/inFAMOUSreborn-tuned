@@ -384,7 +384,7 @@ inline bool jstill(uint32_t on, uint32_t part)   /* 00286658 gives nothing for t
 V jmove(ppu_context* c, uint32_t body)   /* 00355280: how fast the object moves; nothing that moves it and nothing it hangs on = 0 */
 {
     if (!rd32(body + 0xF4) && jown(body)) { const uint32_t on = rd32(body + 0x1C); if (!on || jstill(on, rd32(body + 0x60))) return _mm_setr_ps(0, 0, 0, 1); }
-    JFrame f(c, 0x80); c->gpr[3] = body; func_00355280(c); drain(c); return ldv(&c->vr[2]);
+    JFrame f(c, 0x80); c->gpr[3] = body; func_00355280_nat(c); drain(c); return ldv(&c->vr[2]);
 }
 struct JBox { V lo, hi; };
 inline bool jover(V alo, V ahi, V blo, V bhi) { return (_mm_movemask_ps(_mm_and_ps(_mm_cmpgt_ps(ahi, blo), _mm_cmpgt_ps(bhi, alo))) & 7) == 7; }

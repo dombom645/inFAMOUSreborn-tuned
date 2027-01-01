@@ -17,6 +17,7 @@ static inline bool icp_f7_down() { return false; }
 #endif
 
 extern "C" uint8_t* vm_base;
+extern "C" volatile int g_win_min;      // rsx_winmin.h: 30 while the window is minimized, else 0
 extern "C" volatile int g_ui_fps_cap;   // v194 settings menu (rsx_ui_overlay.c): -2 unset, 0 off, else fps
 extern "C" void (*volatile g_ps3_fz_title_dump)(const char*);
 // SPU coherency bitmap (spu_coherency.c). A marked 128-byte line makes the lifted
@@ -94,8 +95,11 @@ static bool cap_key = false, cap_active = true;   // v150: INFAMOUS_FPS_CAP_KEY=
 static void cap_pace_inner()
 {
     {   // v194: the settings menu's Frame Rate Limit wins over F7 / the launcher
-        const int uc = g_ui_fps_cap;
+        int uc = g_ui_fps_cap;
         static int cur = -3;
+        static int wmin = 0; static Clock::duration wkeep{};   // minimized: that limit, afterwards the one before
+        if (const int m = g_win_min; m != wmin) { if (m) wkeep = cap_period; else { cap_period = wkeep; cap_next = Clock::time_point{}; cur = -3; } wmin = m; }
+        if (wmin) uc = wmin;
         if (uc >= 0) {
             if (uc == 0) { cur = 0; return; }
             if (uc != cur) { cur = uc; cap_period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / uc));

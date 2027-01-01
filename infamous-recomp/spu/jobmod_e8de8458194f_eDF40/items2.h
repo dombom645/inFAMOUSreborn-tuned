@@ -76,7 +76,13 @@ static __attribute__((noinline)) void e8_item_more(spu_context* ctx, u128 vG, u1
     ctx->gpr[7] = vT; ctx->gpr[8] = vG; ctx->gpr[9] = spu_a(vR, spu_il(21696)); ctx->gpr[10] = vB;
     e8_call(ctx, jobmod_e8de8458194f_eDF40_rc_spu_func_000063D8, 0x63D8, 0xFFA8, vsp, 8);
 }
+static uint32_t e8_loop2(spu_context* ctx, int step);
+static uint32_t nat_hand3_e8de_loop(spu_context* ctx, int step);   /* items3_e8de.h: the version in use */
 static uint32_t nat_hand2_e8de_loop(spu_context* ctx, int step)
+{
+    return nat_hand3_e8de_loop(ctx, step);
+}
+static uint32_t e8_loop2(spu_context* ctx, int step)
 {
     if (E8_PREV2()) return nat_hand_e8de_loop(ctx, step);
     if (!SPU_LOOP_ENTRY_OK(ctx)) return 0xFBA8;

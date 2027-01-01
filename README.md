@@ -7,7 +7,7 @@ developer's permission.
 > Report problems with this version **here**, not in the original repository.
 
 An unofficial native Windows port of **inFamous** (PlayStation 3, 2009, European
-release `BCES00220` or US release `BCUS98119`). The game's PowerPC (PPU) and SPU code is statically
+releases `BCES00220`, `BCES00591` and `BCES00609` or US release `BCUS98119`). The game's PowerPC (PPU) and SPU code is statically
 recompiled to x86-64 C/C++ with [ps3recomp](https://github.com/sp00nznet/ps3recomp),
 so it runs as a normal Windows program rather than under an emulator.
 
@@ -21,6 +21,26 @@ The newest version is **test version 5.5** ([download and release notes](https:/
 broadcasts in the corner, the sharper HUD and maps, the Parkour Grab Search setting, more speed and a list of fixes. This page
 describes what is different from the original port.
 
+**New since test version 5.5.** There is no new download for this yet. If you have the game already, open **Updates** in its
+launcher to get it. If not, install test version 5.5 first and then update.
+- **A new screen for saving and loading**, in the style of the PS3's, with a picture for each save.
+- **Graphics presets** from Minimum to Maximum.
+- **More speed** where the CPU is the limit: about 10 to 15% in two places on the test PC, compared with test version 5.5. In the
+  middle of the Warren, with the most detail, it went from about 185 to 210 fps (1080p, no limit, camera turning).
+- **More European discs:** the setup also takes the Polish (`BCES00591`) and the Russian (`BCES00609`) disc. That needs a newer
+  setup than the **inFamous.exe** of test version 5.5: install [without the window](#install) until there is a new release.
+- While its window is minimized or another window is in front, the game runs on at 30 fps, so that it takes less from the PC. It is
+  back at full speed as soon as its window is.
+
+Fixed since test version 5.5:
+- The sky could keep the colours of an earlier scene, for example the night sky instead of red storm clouds in the opening.
+- The game could close by itself when a video in a menu or on a TV starts or ends.
+- Some effects depended on the frame rate: the lightning of shock grenades grew into a tall strand, the straps on Cole's back
+  whipped around and slow smoke did not turn. Above 30 fps they now look as they do at 30.
+- After a change of the resolution the frame rate was low for several seconds.
+- **Watch Movies** was missing from the pause menu when that menu had more than 7 entries.
+- Cole flying through the air at an extreme speed could crash the game.
+
 **Speed**
 - **Much higher frame rates.** On the test PC (8-core CPU, RTX 4060 Ti, 1080p) the busy plaza at the start went from 38.5 fps
   in the original to about 140 fps, measured the same way in both. Test version 5.5 added about 10% there (without a frame rate
@@ -32,6 +52,10 @@ describes what is different from the original port.
 - **Even frame pacing** with a frame rate limit, up to 240 fps.
 
 **New settings**
+- **Graphics presets** in the game's own settings (pause menu or F12, **Graphics**): Minimum, Low, Default (PS3), Medium, High,
+  Very High and Maximum set shadows, blur, texture filtering, detail distances, city blocks and crowd animation together. Default
+  (PS3) is the look of the PS3 game. This version starts with one thing above it, Detail Distance at 1.5x like the original port,
+  so the row says Custom at first. Resolution and upscaling are separate. The higher presets cost mostly CPU time.
 - **Detailed City Blocks:** the original keeps the 8 nearest blocks in full detail and shows blurry stand-ins behind them. Up to
   16 are possible now. It costs frame rate, most of all from high up.
 
@@ -60,8 +84,11 @@ describes what is different from the original port.
   ![The TV Jacker in the top right corner, with a subtitle](docs/tv-corner.jpg)
 - **Sharper HUD, menus and maps:** they are drawn at the full output resolution, with DLSS and FSR too, and the map symbols have been
   redrawn in the original look. If you would like the old icons back, turn off **Map Icons** in the Graphics settings.
-- **Saving and loading inside the game's own menu** instead of a Windows box. Stay on a save for a second to see its details.
-  Starting a New Game from the pause menu still shows a box over the game to confirm the save.
+- **A screen for saving and loading** in the style of the PS3's, instead of a Windows box. The chosen save shows its picture, date,
+  size and how far it is. Its colours follow your karma, blue for good and red for evil, and the light around each save shows which
+  side that save is on. New saves get a picture of the moment you paused; older ones show the game's logo until you save over them.
+  You can delete a save there too, and it always asks first. Starting a New Game from the pause menu still shows a box over the game
+  to confirm the save.
 - **Button icons for your controller:** DualShock 3 and 4, DualSense, Xbox 360, One and Series, and Switch Pro. The game picks
   the set by itself, or you choose one under **Settings**, **Controls**. Button mods are prioritized. They are not official
   icons: we drew them ourselves and tried to stay close to the style of the original game.
@@ -91,12 +118,13 @@ completed, with all of the side missions on the first island done, on an Evil pl
 problems. A Good playthrough has not been verified yet and may reveal issues. If you find a problem, please report it
 [here](https://github.com/dombom645/inFAMOUSreborn-tuned/issues) and say which mission you were in.
 
-**Known problems:** the game froze once in a long session, and once the graphics card stopped responding while the pause menu was
-open. Neither cause has been found or reproduced.
+**Known problems:** the game froze once in a long session. Three times the graphics card stopped responding: once in the pause menu,
+once while the game was minimized and once while another window was in front. None of the causes has been found or reproduced. The
+game now slows down in the last two cases, which may help.
 
 ## Install
 
-**Already have an earlier test version?** You don't need the file again. Start the game's launcher and use **Updates**. Your saves,
+**Already have an earlier version?** You don't need the file again. Start the game's launcher and use **Updates**. Your saves,
 settings and mods stay.
 
 1. Download **inFamous.exe** from the [Releases page](https://github.com/dombom645/inFAMOUSreborn-tuned/releases) and start it.
@@ -123,8 +151,9 @@ without the window.
 
 ## Requirements
 
-- Your own inFamous disc dump: the European release (`BCES00220`) or the US release (`BCUS98119`, disc
-  versions 1.00 and 2.00). The US release has been tested less.
+- Your own inFamous disc dump: a European release (`BCES00220`, Polish `BCES00591` or Russian `BCES00609`) or the
+  US release (`BCUS98119`, disc versions 1.00 and 2.00). The US release has been tested less. The Polish disc should
+  hold the same program as `BCES00220`, but nobody has confirmed it with this port yet.
 - Windows 10 or 11 (64-bit) and a GPU with Direct3D 12 support.
 - A CPU with AVX2: Intel Core since 2013 or any AMD Ryzen. Many Pentium and Celeron models do not have it. Without AVX2 (SSE4.1 is
   still needed) the installer builds a slower, **experimental** version by itself. On the test PC it reached 70 to 80% of the

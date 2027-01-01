@@ -6,6 +6,53 @@
  * Test: _bench/_t/relay15/camtest.cpp, against the old code. */
 #pragma once
 #include <math.h>
+/* relay 20: the frame's camera matrices, each with how many draws used it.
+ *
+ * Both the recording threads and the join looked for a matrix by comparing it with every one seen so far. Characters keep bones in
+ * the same registers, so a busy frame has hundreds of different ones: 0.5 ms a frame on the command walker at the tower and as much
+ * in its helpers. Now a table by hash. Same list in the same order (first seen first), so the same matrix wins.
+ * Test: _bench/_t/r20/camset.cpp, against the old code. */
+#include <vector>
+struct CamVote { uint64_t h; uint32_t n; float zs, zo; float raw[16]; };   /* raw = c263..c266 as they were */
+static __forceinline uint64_t cam_hash(const float* m)
+{
+    uint64_t a[8]; memcpy(a, m, 64); uint64_t h0, h1, h2, h3;
+    const uint64_t l0 = _umul128(a[0] ^ 0xA0761D6478BD642Full, a[1] ^ 0xE7037ED1A0B428DBull, &h0), l1 = _umul128(a[2] ^ 0x8EBC6AF09C88C6E3ull, a[3] ^ 0x589965CC75374CC3ull, &h1);
+    const uint64_t l2 = _umul128(a[4] ^ 0x1D8E4E27C47D124Full, a[5] ^ 0xEB44ACCAB455D165ull, &h2), l3 = _umul128(a[6] ^ 0x9E3779B97F4A7C15ull, a[7] ^ 0xD6E8FEB86659FD93ull, &h3);
+    const uint64_t x = l0 ^ h0 ^ _rotl64(l1 ^ h1, 17), y = l2 ^ h2 ^ _rotl64(l3 ^ h3, 31); uint64_t h; const uint64_t l = _umul128(x ^ 0x2D358DCCAA6C78A5ull, y ^ 0x8BB84B93962EACC9ull, &h);
+    return l ^ h;
+}
+struct CamSet {
+    std::vector<CamVote> v; std::vector<uint32_t> tab; uint32_t gen = 0; size_t last = 0;   /* tab: round << 20 | place in v + 1 */
+    static const uint32_t IDX = (1u << 20) - 1u;
+    void grow()
+    {
+        const size_t n = tab.empty() ? 1024 : tab.size() * 2; tab.assign(n, 0u); gen = 1u;
+        for (size_t k = 0; k < v.size(); k++) { size_t i = (size_t)v[k].h & (n - 1); while (tab[i]) i = (i + 1) & (n - 1); tab[i] = gen << 20 | (uint32_t)(k + 1); }
+    }
+    /* the matrix's place, added with no votes when it is new */
+    size_t at(uint64_t h, const float* m, float zs, float zo)
+    {
+        if ((v.size() + 1) * 2 > tab.size()) grow();
+        const size_t mask = tab.size() - 1; size_t i = (size_t)h & mask;
+        for (; tab[i] >> 20 == gen; i = (i + 1) & mask) { const size_t k = (tab[i] & IDX) - 1u; if (v[k].h == h && !memcmp(v[k].raw, m, 64)) return k; }
+        if (v.size() >= IDX - 1u) return v.size() - 1;      /* a million matrices: cannot happen */
+        CamVote c; c.h = h; c.n = 0; c.zs = zs; c.zo = zo; memcpy(c.raw, m, 64); v.push_back(c); tab[i] = gen << 20 | (uint32_t)v.size();
+        return v.size() - 1;
+    }
+    __forceinline void note(const float* m, float zs, float zo)
+    {
+        if (last < v.size()) {                              /* nearly always the draw before's camera */
+            const float* const r = v[last].raw;
+            const __m256i d = _mm256_or_si256(_mm256_xor_si256(_mm256_loadu_si256((const __m256i*)r), _mm256_loadu_si256((const __m256i*)m)),
+                                              _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(r + 8)), _mm256_loadu_si256((const __m256i*)(m + 8))));
+            if (_mm256_testz_si256(d, d)) { v[last].n++; return; }
+        }
+        last = at(cam_hash(m), m, zs, zo); v[last].n++;
+    }
+    void join(const CamSet& o) { for (const CamVote& c : o.v) v[at(c.h, c.raw, c.zs, c.zo)].n += c.n; }
+    void clear() { v.clear(); last = 0; if (++gen >> 12) { gen = 1u; memset(tab.data(), 0, tab.size() * 4); } }
+};
 struct ObjT { uint64_t h; float t[3]; uint32_t n; };
 struct ObjTab {   /* one frame's objects by hash */
     static const uint32_t N = 1u << 14, CAP = N / 2;   /* ~1500 objects are followed (s_obj_skip); more than CAP only in the first frames */

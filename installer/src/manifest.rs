@@ -385,7 +385,7 @@ impl Manifest {
             .collect()
     }
 
-    /// "European release (BCES00220) or US release (BCUS98119)"
+    /// "European release (BCES00220, BCES00591, BCES00609) or US release (BCUS98119)"
     pub fn releases(&self) -> String {
         self.editions
             .iter()
@@ -436,8 +436,15 @@ mod tests {
     #[test]
     fn editions_of_the_shipped_manifest() {
         let m = shipped();
-        assert_eq!(m.title_ids(), ["BCES00220", "BCUS98119"]);
+        assert_eq!(
+            m.title_ids(),
+            ["BCES00220", "BCES00591", "BCES00609", "BCUS98119"]
+        );
         let eu = m.edition("BCES00220");
+        // the Polish and the Russian disc are the same release under another number
+        for id in ["BCES00591", "BCES00609"] {
+            assert!(std::ptr::eq(m.edition(id), eu));
+        }
         assert_eq!(eu.lock, "generated.lock");
         assert!(eu.step_env.is_empty() && eu.step_args.is_empty() && eu.configure.is_empty());
         let us = m.edition("BCUS98119");
@@ -448,7 +455,7 @@ mod tests {
         assert_eq!(m.edition("BCJS00000").lock, "generated.lock");
         assert_eq!(
             m.releases(),
-            "European release (BCES00220) or US release (BCUS98119)"
+            "European release (BCES00220, BCES00591, BCES00609) or US release (BCUS98119)"
         );
         // the other release's region comes after the default, so CMake takes it
         assert!(m.build_configure.iter().any(|a| a == "-DPORT_REGION=EU"));

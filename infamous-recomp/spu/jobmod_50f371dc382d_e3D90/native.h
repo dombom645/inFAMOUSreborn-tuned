@@ -1,12 +1,15 @@
 /* local: native replacements for hot functions of the world-cull job (jobmod_50f371dc382d, image 205).
  * Hooked by ps3recomp/tools/spu_natives_apply.py; checked in game with SPU_NATIVE=2 (runtime/spu/spu_native.h).
  *
+ * ATOMIC 0x00007ED8 nat_50f3_add 0
  * NATIVE 0x00004778 nat_50f3_4778 0x120
  * INJECT 0x00004320 SORT_COPY
  * REGION 0x00004D70 nat_hand_50f3 0x4DF8 0x4E00
  *   (the command-stream loop: walk.h, by hand; SPU_NATIVE_OFF=hand_50f3 = the generated one in native_gen.h)
  */
 #include "spu_native.h"
+#include "spu_native_add.h"
+SPU_NATIVE_ADD(nat_50f3_add, 0x7ED8)   /* the shared counters */
 /* 0x4320, the end of the draw sort: item i (16 bytes: a key byte, then three words) goes to slot pos[key]++ of the
  * output, 12 bytes each. Every load and store in the original's order. SORT_COPY=0: off */
 static __attribute__((noinline)) int sort_copy(spu_context* ctx)

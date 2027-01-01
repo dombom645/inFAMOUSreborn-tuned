@@ -1,13 +1,17 @@
 /* Included by stubs.cpp, after the pause menu entries: saving and loading as pages of the game's own pause menu.
  *
  * On the PS3 the system draws the list of saves. The port asked with a Windows box and always wrote over the first save. Here
- * the game's "Saved Data" page (ui page 0x19419, a script in core.xpp) shows the saves itself: same rows, highlight and buttons.
+ * "Save Game" and "Load Game" open a list in the port's overlay, in the style of the PS3's (rsx_ui_saves.h; over_* below). Without the
+ * overlay, or with SAVE_MENU=page, the game's "Saved Data" page (ui page 0x19419, a script in core.xpp) shows the saves itself: same rows,
+ * highlight and buttons. The rest of this text is about that page.
  *   Save Game: autosave (only shown), New Save, the saves -> Overwrite / Back
- *   Load Game: autosave, the saves -> Load / Delete -> Delete / Back
+ *   Load Game: autosave, the saves -> loads (the game asks first)
+ *   Square on a save in either list: deletes it, after a question
  * The page has six rows and builds one per command of its list {save, load, new game}, two text widgets each. The list is made six
  * long (commands = the ids of six texts of the disc installation, which a port never shows), and at the end of building, and after
  * each choice, sm_show gives the rows their texts, hides the ones not used and sets the page's height, up/down and highlight.
- * More than five saves: the last row turns the page.
+ * More than five saves: the rows move along with the highlight, one save at a time, and go round at both ends. Above the rows stands which
+ * save of how many is highlighted, and the button that deletes.
  * Script edits (all words checked first): OnCmd's tests for save and load -> room for two calls; its unknown command, back and
  * start go to sm_native_cmd; the end of the build handler goes to sm_native_built.
  * Saving runs on another thread; sm_tick (cellSysutilCheckCallback) shows the list again when ps3_save_done has moved.
@@ -18,10 +22,13 @@
 #include <ctime>
 extern "C" {
 #include "../ps3recomp/libs/system/cellSaveData.h"
+#include "../ps3recomp/libs/video/rsx_ui_saves_api.h"
+extern const char* ppu_vfs_root;
 extern void (*g_ps3_sysutil_tick)(void);   /* cellSysutil.c: every sysutil poll */
 extern __declspec(dllimport) int __stdcall GetDateFormatA(unsigned long, unsigned long, const void*, const char*, char*, int);
 extern __declspec(dllimport) int __stdcall GetTimeFormatA(unsigned long, unsigned long, const void*, const char*, char*, int);
 extern __declspec(dllimport) unsigned long __stdcall GetCurrentThreadId(void);
+extern volatile unsigned g_pad_title_digital;   /* cellPad.c: the buttons as the game got them */
 }
 #include "ps3emu/guest_call.h"
 extern "C" { extern PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*); void ps3_indirect_call(ppu_context* ctx); }
@@ -30,7 +37,7 @@ void func_001769A8(ppu_context*); void func_00177E20(ppu_context*); void func_00
 void func_00051BE0(ppu_context*); void func_0038EDD0(ppu_context*); void func_0038ED98(ppu_context*); void func_0038ED60(ppu_context*);
 void func_00394670(ppu_context*);
 namespace save_menu {
-enum Mode { ROOT, SAVE, LOAD, OVERWRITE, PICK, DEL };
+enum Mode { ROOT, SAVE, LOAD, OVERWRITE, DEL, OVER /* the list in the overlay is open, the page behind it shows ROOT */ };
 enum { ROWS = 6, LIST = 5 /* rows of a list: the sixth one's text shows the details */, MEM = 0x024FF000 };   /* 4 KB of guest memory left free by cellSaveData.c */
 const uint32_t FN_BUILT = 0x00FF0030u, FN_CMD = 0x00FF0040u, FN_TICK = 0x00FF0050u;
 const uint32_t O_BUILT = MEM, O_CMD = MEM + 8, O_TICK = MEM + 0x10, CMDS = MEM + 0x40, SND = MEM + 0x80, TXT = MEM + 0x100, TXT_LEN = 0x200;
@@ -40,11 +47,12 @@ const uint32_t TXT_A[ROWS] = { OID(0x19F24u), OID(0x19F2Du), OID(0x19F2Bu), OID(
 const uint32_t TXT_B[ROWS] = { OID(0x19F23u), OID(0x19F2Eu), OID(0x19F2Cu), OID(0x19F2Au), OID(0x19F27u), OID(0x19F26u) };
 const uint32_t LAYOUT[ROWS] = { OID(0x0B848u), OID(0x19F40u), OID(0x19F3Fu), OID(0x19F3Eu), OID(0x19F3Du), OID(0x19F3Cu) };   /* the page for 1..6 rows */
 const uint32_t C_BACK = OID(0x6B3u), C_START = OID(0x18BDCu), T_SAVE = OID(0x1BDDDu), T_LOAD = OID(0x1BDDEu), T_NEW = OID(0x1BDDFu),
-               T_AUTO = OID(0x21Cu), T_MORE = OID(0x18C64u), S_OPEN = OID(0x18859u), S_BACK = OID(0x1885Eu);
+               T_AUTO = OID(0x21Cu), T_HINT = OID(0x225u) /* ask for the disc: a text of the installation too */, S_OPEN = OID(0x18859u), S_BACK = OID(0x1885Eu);
 struct Row { uint32_t oid; std::string s; int what; };   /* oid: a text of the game, 0: s. what: index into s_saves or one of these */
-enum { W_NEW = -1, W_MORE = -2, W_YES = -3, W_NO = -4, W_DELETE = -5 };
+enum { W_NEW = -1, W_ASK = -2 /* a question, cannot be chosen */, W_YES = -3, W_NO = -4 };
 struct Save { ps3_save_info i; bool autosave; };
-uint32_t s_page, s_vt, s_block, s_thread; bool s_text_ok; Mode s_mode; std::vector<Save> s_saves; std::vector<Row> s_rows; Save s_sel; size_t s_first; long s_wait = -1;
+uint32_t s_page, s_vt, s_block, s_thread; bool s_text_ok; Mode s_mode; std::vector<Save> s_saves; std::vector<Row> s_all, s_rows; Save s_sel; Mode s_from = LOAD; long s_wait = -1;
+int s_first, s_cur;   /* of a list: the save in the first row, the highlighted one */
 int s_open = -1; uint32_t s_focus; std::chrono::steady_clock::time_point s_since;   /* the row that is open; the highlighted one, and since when */
 
 void call(ppu_context* c, void (*f)(ppu_context*), uint32_t a, uint32_t b = 0, uint32_t d = 0, uint32_t e = 0)
@@ -83,21 +91,28 @@ void read_saves()
     for (int i = 0; i < n; i++) { const char* u = std::strrchr(f[i].dir, '_'); s_saves.push_back({ f[i], u && !std::strcmp(u, "_0") }); }   /* number 0 = the game's own */
     std::stable_sort(s_saves.begin(), s_saves.end(), [](const Save& a, const Save& b) { return a.autosave != b.autosave ? a.autosave : a.i.time > b.i.time; });
 }
+int first_for(int cur, int n)   /* the rows move so that one more save stays in sight above and below the highlighted one */
+{
+    int f = s_first; if (cur <= f) f = cur - 1; if (cur >= f + LIST - 1) f = cur - LIST + 2;
+    return std::max(0, std::min(f, n - LIST));
+}
+void window()
+{
+    const int n = (int)s_all.size(); s_cur = std::max(0, std::min(s_cur, n - 1)); s_first = first_for(s_cur, n);
+    s_rows.assign(s_all.begin() + s_first, s_all.begin() + std::min(n, s_first + LIST));
+}
+bool list() { return s_mode == SAVE || s_mode == LOAD; }
 void rows()
 {
-    s_rows.clear();
-    if (s_mode == ROOT) { s_rows = { { T_SAVE, "", 0 }, { T_LOAD, "", 1 }, { T_NEW, "", 2 } }; return; }
+    s_rows.clear(); s_all.clear();
+    if (s_mode == ROOT || s_mode == OVER) { s_rows = { { T_SAVE, "", 0 }, { T_LOAD, "", 1 }, { T_NEW, "", 2 } }; return; }
     if (s_mode == OVERWRITE) { s_rows = { { 0, "Overwrite:  " + label(s_sel), W_YES }, { 0, "Back", W_NO } }; return; }
-    if (s_mode == DEL) { s_rows = { { 0, "Delete:  " + label(s_sel), W_YES }, { 0, "Back", W_NO } }; return; }
-    if (s_mode == PICK) { s_rows = { { 0, text(T_LOAD) + ":  " + label(s_sel), W_YES }, { 0, "Delete", W_DELETE } }; return; }
-    read_saves(); std::vector<Row> all; size_t own = 0;
+    if (s_mode == DEL) { s_rows = { { 0, "Do you really want to delete this save?", W_ASK }, { 0, "Delete:  " + label(s_sel), W_YES }, { 0, "Back", W_NO } }; return; }
+    read_saves(); std::vector<Row>& all = s_all; size_t own = 0;
     for (size_t i = 0; i < s_saves.size(); i++) if (s_saves[i].autosave) all.push_back({ 0, line(s_saves[i]), (int)i }); else own++;
     if (s_mode == SAVE && own < 9) all.push_back({ 0, "New Save", W_NEW });   /* the game knows the numbers 1 to 9 */
     for (size_t i = 0; i < s_saves.size(); i++) if (!s_saves[i].autosave) all.push_back({ 0, line(s_saves[i]), (int)i });
-    if (all.size() <= LIST) { s_first = 0; s_rows = all; return; }
-    if (s_first >= all.size()) s_first = 0;
-    for (size_t i = s_first; i < all.size() && s_rows.size() < LIST - 1; i++) s_rows.push_back(all[i]);
-    s_rows.push_back({ T_MORE, "", W_MORE });
+    window();
 }
 uint32_t find(ppu_context* c, uint32_t oid) { call(c, func_00051BE0, vm_read32(vm_read32((uint32_t)c->gpr[2] - 0x79E4) - 0x8000), oid, s_page, 0); return (uint32_t)c->gpr[3]; }
 void put(int i, const std::string& s)
@@ -117,6 +132,14 @@ std::string details(const Save& v, int most, int* lines)   /* the game's lines, 
     }
     flush(); return r;
 }
+void hint(ppu_context* c)   /* the line above a list: the sixth row's normal text, hung on the first row */
+{
+    const uint32_t w = find(c, TXT_A[ROWS - 1]); if (!w || !list() || s_rows.empty()) return;
+    const int what = s_all[s_cur].what; std::string s = what >= 0 ? "\xEF\x82\x81 Delete" : "";   /* the game's sign for Square */
+    if ((int)s_all.size() > LIST) s += (s.empty() ? "" : "      ") + std::to_string(s_cur + 1) + " / " + std::to_string(s_all.size());
+    put(ROWS, s); vm_write32(w + 0x60, 4); vm_write32(w + 0x94, 0x42640000u);   /* 57 up: a row is 55 */
+    call(c, func_004E1DA0, w, T_HINT); call(c, func_002D8800, w); call(c, s.empty() ? func_0016DEB0 : func_0016DF50, w);
+}
 void open_row(ppu_context* c, int i)   /* -1: close the open one */
 {
     int lines = 0; std::string d; const int n = (int)s_rows.size();
@@ -135,6 +158,7 @@ void show(ppu_context* c, int focus)
 {
     s_open = -1; s_focus = 0;
     rows(); const int n = (int)s_rows.size(); if (!n) return;
+    if (list()) focus = s_cur - s_first;
     for (int i = 0; i < ROWS; i++) {
         uint32_t oid = 0xFFFFFFFFu;
         if (i < n) {
@@ -144,7 +168,7 @@ void show(ppu_context* c, int focus)
         for (uint32_t w : { find(c, TXT_A[i]), find(c, TXT_B[i]) }) {
             if (!w) continue;
             if (vm_read32(w + 0x90) == 0x42E20000u) vm_write32(w + 0x90, 0x4385C3D6u);   /* their middle, 113 -> 267.5: they start where they did */
-            vm_write32(w + 0x94, 0); if (w == find(c, TXT_B[i])) vm_write32(w + 0x60, 4 * i + 5);   /* its place on the page */
+            vm_write32(w + 0x94, 0); vm_write32(w + 0x60, w == find(c, TXT_B[i]) ? 4 * i + 5 : 4 * i + 4);   /* its place on the page */
             call(c, func_004E1DA0, w, oid); call(c, func_002D8800, w);   /* the text, and measure it again */
             call(c, i < n ? func_0016DF50 : func_0016DEB0, w);
         }
@@ -152,12 +176,61 @@ void show(ppu_context* c, int focus)
     const uint32_t a = vm_read32(s_page + 0x2D4), k = vm_read32(s_page + 0x2D8);   /* what the page's buttons do: {kind 0 = go, 1 up / 2 down, from, to} */
     if (a >= 0x10000u && k < 200) for (uint32_t e = a; e < a + k * 16; e += 16) {
         const uint32_t d = vm_read32(e + 4); if (vm_read32(e) != 0 || (d != 1 && d != 2)) continue;
-        for (int i = 0; i < n; i++) if (vm_read32(e + 8) == ROW_OID[i]) vm_write32(e + 12, ROW_OID[(i + (d == 1 ? n - 1 : 1)) % n]);
+        for (int i = 0; i < n; i++) if (vm_read32(e + 8) == ROW_OID[i]) {
+            int to = i; do to = (to + (d == 1 ? n - 1 : 1)) % n; while (s_rows[to].what == W_ASK && to != i);
+            vm_write32(e + 12, ROW_OID[to]);
+        }
     }
     if (s_block) { call(c, func_00021378, s_block, LAYOUT[n - 1]); call(c, func_00020EA8, s_block, LAYOUT[n - 1]); }
+    hint(c);
     call(c, func_001769A8, s_page, ROW_OID[focus < 0 || focus >= n ? 0 : focus]);
 }
-void go(ppu_context* c, Mode m, int focus = 0) { s_mode = m; if (m == ROOT) s_first = 0; show(c, focus); }
+void go(ppu_context* c, Mode m, int focus = 0) { s_mode = m; show(c, focus); }   /* a list: at s_cur */
+
+/* ---- the list in the overlay ---- */
+bool s_over_save, s_page_only; int s_over_ev; char s_over_dir[64];
+std::string date(long long t)   /* as Windows writes it here, with the year */
+{
+    const time_t tt = (time_t)t; const std::tm* m = std::localtime(&tt); if (!t || !m) return "";
+    const unsigned short st[8] = { (unsigned short)(m->tm_year + 1900), (unsigned short)(m->tm_mon + 1), (unsigned short)m->tm_wday, (unsigned short)m->tm_mday,
+                                   (unsigned short)m->tm_hour, (unsigned short)m->tm_min, 0, 0 };
+    char d[64] = "", h[64] = ""; GetDateFormatA(0x400, 1, st, nullptr, d, sizeof d); GetTimeFormatA(0x400, 2, st, nullptr, h, sizeof h);
+    std::string r = std::string(d) + "   " + h; r.erase(std::remove_if(r.begin(), r.end(), [](char c) { return (unsigned char)c > 126 || c < 32; }), r.end()); return r;
+}
+int side(float karma) { return karma < 0 && karma >= -2000 ? -1 : karma > 0 && karma <= 2000 ? 1 : 0; }   /* the game's ranks: -800 to 800, and only exactly 0 is neutral (func_0010A8B8) */
+int side_of(const char* dir)   /* of a save: the third word of its STATE is the karma */
+{
+    char p[1100]; ps3_save_folder(dir, p, sizeof p - 8); std::strcat(p, "/STATE"); unsigned char b[12]; FILE* f = std::fopen(p, "rb"); if (!f) return 0;
+    const bool ok = std::fread(b, 1, 12, f) == 12; std::fclose(f); const uint32_t u = (uint32_t)b[8] << 24 | b[9] << 16 | b[10] << 8 | b[11]; float k; std::memcpy(&k, &u, 4); return ok ? side(k) : 0;
+}
+int side_now() { const uint32_t u = vm_read32(0x007D5F98u); float k; std::memcpy(&k, &u, 4); return side(k); }   /* of the player; the same place on the European and the USA disc (trainer.cpp: kKarma) */
+int over_show(const char* dir, int at)   /* the saves as they are now; highlighted: this one, else the one at this place. Returns how many */
+{
+    static ui_save u[UI_SAVES_MAX]; int n = 0, sel = -1; read_saves(); size_t own = 0; for (const Save& v : s_saves) own += !v.autosave;
+    if (s_over_save && own < 9) { std::memset(&u[0], 0, sizeof u[0]); std::strcpy(u[0].dir, "*"); std::strcpy(u[0].title, "New Save"); u[0].side = side_now(); n = 1; }   /* the game knows the numbers 1 to 9 */
+    for (const Save& v : s_saves) {
+        if (n >= UI_SAVES_MAX) break; if (s_over_save && v.autosave) continue;   /* the game writes that one itself */
+        ui_save& o = u[n]; std::memset(&o, 0, sizeof o); std::snprintf(o.dir, sizeof o.dir, "%s", v.i.dir); std::snprintf(o.detail, sizeof o.detail, "%s", v.i.detail); std::snprintf(o.when, sizeof o.when, "%s   %u KB", date(v.i.time).c_str(), v.i.kb); o.side = side_of(v.i.dir);
+        const std::string t = v.i.sub[0] ? v.i.sub : v.autosave ? text(T_AUTO) : v.i.dir; std::snprintf(o.title, sizeof o.title, "%s", t.c_str());
+        ps3_save_folder(v.i.dir, o.pic, sizeof o.pic - 12); std::strcat(o.pic, "/ICON0.PNG");
+        if (dir && !std::strcmp(dir, o.dir)) sel = n; n++;
+    }
+    std::string logo = std::string(ppu_vfs_root ? ppu_vfs_root : ".") + "/PS3_GAME/USRDIR/ui/xmb/savedata/icon.png"; if (FILE* f = std::fopen(logo.c_str(), "rb")) std::fclose(f); else logo = std::string(ppu_vfs_root ? ppu_vfs_root : ".") + "/USRDIR/ui/xmb/savedata/icon.png";
+    ui_saves_show(u, n, sel >= 0 ? sel : at, s_over_save, side_now(), logo.c_str()); return n;
+}
+int over_at(const char* dir) { int n = s_over_save && !s_saves.empty() && (size_t)std::count_if(s_saves.begin(), s_saves.end(), [](const Save& v) { return !v.autosave; }) < 9 ? 1 : 0; for (const Save& v : s_saves) { if (s_over_save && v.autosave) continue; if (!std::strcmp(v.i.dir, dir)) return n; n++; } return 0; }
+void over_do(ppu_context* c)
+{
+    const int e = s_over_ev; s_over_ev = 0;
+    if (e == UIS_OPEN) { sound(c, S_OPEN); return; }
+    if (e == UIS_MOVE) { const uint32_t o = s_page ? vm_read32(s_page + 0x2FC) : 0; if (o) sound(c, o); return; }   /* the sound this page makes when its highlight moves (func_00176FB0) */
+    if (e == UIS_BACK) { sound(c, S_BACK); if (s_over_dir[0] == 1) { ui_saves_hide(); s_mode = ROOT; } return; }
+    std::fprintf(stderr, "[savemenu] overlay: %s %s\n", e == UIS_DELETE ? "delete" : s_over_save ? "save" : "load", s_over_dir);
+    if (e == UIS_DELETE) { const int at = over_at(s_over_dir); ps3_save_delete(s_over_dir); sound(c, S_BACK); if (!over_show(nullptr, at)) { ui_saves_hide(); s_mode = ROOT; } return; }
+    if (e != UIS_TAKE) return;
+    if (s_over_save) { ps3_save_pick(s_over_dir, 1); s_wait = ps3_save_done(); s_since = std::chrono::steady_clock::now(); call(c, func_0038EDD0, 0); return; }
+    ui_saves_hide(); s_mode = ROOT; ps3_save_pick(s_over_dir, 0); call(c, func_0038ED98, 0);   /* the game asks first; the page stays when the answer is no */
+}
 
 void native_built(ppu_context* c)   /* the page is there: {page, the block of rows} */
 {
@@ -180,52 +253,75 @@ void choose(ppu_context* c, int i)
     if (s_wait >= 0) return;   /* still saving */
     if (s_mode == ROOT) {
         if (w == 2) { call(c, func_0038ED60, 0); return; }   /* asks first; the page stays when the answer is no */
-        sound(c, S_OPEN); s_first = 0; go(c, w == 0 ? SAVE : LOAD); if (s_rows.empty()) { go(c, ROOT, w); return; }
-        if (w == 0 && s_rows.size() > 1 && s_rows[1].what == W_NEW) show(c, 1); return;   /* not on the autosave */
+        if (!s_page_only && ui_saves_ready()) { s_over_save = w == 0; s_over_ev = 0; sound(c, S_OPEN); if (over_show(nullptr, 0)) s_mode = OVER; else ui_saves_hide(); return; }
+        sound(c, S_OPEN); s_first = s_cur = 0; go(c, w == 0 ? SAVE : LOAD); if (s_rows.empty()) { go(c, ROOT, w); return; }
+        if (w == 0 && s_rows.size() > 1 && s_rows[1].what == W_NEW) { s_cur = 1; show(c, 1); } return;   /* not on the autosave */
     }
-    if (w == W_MORE) { sound(c, S_OPEN); s_first += LIST - 1; show(c, 0); return; }
-    if (w == W_NO) { sound(c, S_BACK); go(c, s_mode == DEL ? PICK : SAVE); return; }
-    if (w == W_DELETE) { sound(c, S_OPEN); go(c, DEL, 1); return; }
-    if (w == W_NEW || (w == W_YES && s_mode == OVERWRITE)) { ps3_save_pick(w == W_NEW ? "*" : s_sel.i.dir, 1); s_wait = ps3_save_done(); s_since = std::chrono::steady_clock::now(); s_first = 0; call(c, func_0038EDD0, 0); return; }
-    if (w == W_YES && s_mode == DEL) { ps3_save_delete(s_sel.i.dir); sound(c, S_BACK); s_first = 0; go(c, LOAD); if (s_rows.empty()) go(c, ROOT, 1); return; }
-    if (w == W_YES) { ps3_save_pick(s_sel.i.dir, 0); call(c, func_0038ED98, 0); return; }
+    if (w == W_ASK) return;
+    if (w == W_NO) { sound(c, S_BACK); go(c, s_from); return; }   /* where the list was left */
+    if (w == W_NEW || (w == W_YES && s_mode == OVERWRITE)) { ps3_save_pick(w == W_NEW ? "*" : s_sel.i.dir, 1); s_wait = ps3_save_done(); s_since = std::chrono::steady_clock::now(); call(c, func_0038EDD0, 0); return; }
+    if (w == W_YES) { ps3_save_delete(s_sel.i.dir); sound(c, S_BACK); go(c, s_from); if (s_rows.empty()) go(c, ROOT, 1); return; }
     if (w < 0 || w >= (int)s_saves.size()) return;
     if (save && s_saves[w].autosave) return;   /* the game writes this one itself */
-    s_sel = s_saves[w]; sound(c, S_OPEN);
-    go(c, save ? OVERWRITE : PICK);
+    s_sel = s_saves[w]; s_from = s_mode;
+    if (save) { sound(c, S_OPEN); go(c, OVERWRITE); return; }
+    ps3_save_pick(s_sel.i.dir, 0); call(c, func_0038ED98, 0);   /* the game asks first; the list stays when the answer is no */
+}
+void ask_delete(ppu_context* c)
+{
+    const int w = s_all[s_cur].what; if (w < 0 || w >= (int)s_saves.size()) return;
+    std::fprintf(stderr, "[savemenu] delete? %s\n", s_saves[w].i.dir); s_sel = s_saves[w]; s_from = s_mode; sound(c, S_OPEN); go(c, DEL, 2);
+}
+void moved(ppu_context* c)   /* another row of the list is highlighted */
+{
+    const int n = (int)s_all.size(), was = s_cur - s_first; int i = 0; while (i < (int)s_rows.size() && ROW_OID[i] != s_focus) i++;
+    if (i == (int)s_rows.size()) return;
+    const int cur = n > LIST && was == LIST - 1 && i == 0 ? 0 : n > LIST && was == 0 && i == LIST - 1 ? n - 1 : s_first + i;   /* round the ends */
+    if (cur == s_cur) { if (s_open >= 0) open_row(c, -1); return; }
+    s_cur = cur; if (first_for(cur, n) != s_first) { const auto t = s_since; show(c, 0); s_focus = ROW_OID[s_cur - s_first]; s_since = t; return; }
+    if (s_open >= 0) open_row(c, -1); hint(c);
 }
 void native_cmd(ppu_context* c)
 {
     const uint32_t cmd = vm_read32((uint32_t)c->gpr[4]);
     std::fprintf(stderr, "[savemenu] command %05X in mode %d\n", cmd, s_mode);
-    if (s_page && vm_read32(s_page) == s_vt) {
+    if (s_page && vm_read32(s_page) == s_vt && s_mode != OVER) {
         if (cmd == C_START) close(c);
         else if (cmd == C_BACK) {
             if (s_mode == ROOT) { const uint32_t p = s_page; s_page = 0; call(c, func_00177E20, p); }
-            else if (s_wait < 0) go(c, s_mode == OVERWRITE ? SAVE : s_mode == PICK ? LOAD : s_mode == DEL ? PICK : ROOT, s_mode == LOAD ? 1 : 0);
+            else if (s_wait < 0) go(c, list() ? ROOT : s_from, s_mode == LOAD ? 1 : 0);
         }
         else for (int i = 0; i < ROWS; i++) if (cmd == ROW_CMD[i]) { choose(c, i); break; }
     }
     c->gpr[3] = 0;
 }
-/* what tick() has to do now: 1 the saving is over, 2 another row is highlighted, 3 it has been for a second */
+/* what tick() has to do now: 1 the saving is over, 2 another row is highlighted, 3 it has been for a second, 4 delete this save?, 5 something happened in the overlay */
 int due()
 {
     if (!s_page || GetCurrentThreadId() != s_thread) return 0;
-    if (s_wait >= 0) return ps3_save_done() != s_wait || std::chrono::steady_clock::now() - s_since > std::chrono::seconds(10) ? 1 : 0;   /* 10 s: the game did not save after all */
-    if ((s_mode != SAVE && s_mode != LOAD) || vm_read32(s_page) != s_vt) return 0;
+    static unsigned pad; static bool square; const unsigned p = g_pad_title_digital; if (p & ~pad & 0x8000) square = true; pad = p;   /* kept while the highlight moves */
+    if (s_mode == OVER) {
+        if (!ui_saves_open()) { s_mode = ROOT; s_wait = -1; square = false; return 0; }
+        char d[64] = ""; const int e = ui_saves_ask(d); if (e && s_wait < 0) { s_over_ev = e; std::memcpy(s_over_dir, d, sizeof d); if (e == UIS_BACK && d[0]) s_over_dir[0] = 1; square = false; return 5; }   /* 1: out of the list, not only out of its question */
+    }
+    if (s_wait >= 0) { square = false; return ps3_save_done() != s_wait || std::chrono::steady_clock::now() - s_since > std::chrono::seconds(10) ? 1 : 0; }   /* 10 s: the game did not save after all */
+    if (!list() || s_rows.empty() || vm_read32(s_page) != s_vt) { square = false; return 0; }
     const auto now = std::chrono::steady_clock::now(); const uint32_t f = vm_read32(s_page + 0x2E4);
-    if (f != s_focus) { s_focus = f; s_since = now; if (s_open >= 0) return 2; }
+    if (f != s_focus) { s_focus = f; s_since = now; return 2; }
+    if (square) { square = false; return 4; }
     return s_open < 0 && now - s_since > std::chrono::seconds(1) ? 3 : 0;
 }
 int s_due;
 void native_tick(ppu_context* c)
 {
     if (s_due == 1) {
-        s_wait = -1; if (vm_read32(s_page) == s_vt) { go(c, SAVE); for (size_t i = 0; i < s_rows.size(); i++) if (s_rows[i].what >= 0 && !s_saves[s_rows[i].what].autosave) { show(c, (int)i); break; } }   /* on the save just made */
+        s_wait = -1; if (s_mode == OVER) { read_saves(); const Save* v = nullptr; for (const Save& s : s_saves) if (!s.autosave && (!v || s.i.time > v->i.time)) v = &s; const std::string d = v ? v->i.dir : ""; over_show(d.c_str(), 0); }   /* on the save just made */
+        else if (vm_read32(s_page) == s_vt) { go(c, SAVE); for (size_t i = 0; i < s_all.size(); i++) if (s_all[i].what >= 0 && !s_saves[s_all[i].what].autosave) { s_cur = (int)i; show(c, 0); break; } }   /* on the save just made */
         std::fprintf(stderr, "[savemenu] saved, list again\n");
     }
-    else if (s_due == 2) open_row(c, -1);
+    else if (s_due == 5) over_do(c);
+    else if (s_due == 2) moved(c);
+    else if (s_due == 4) ask_delete(c);
     else if (s_due == 3) for (size_t i = 0; i < s_rows.size(); i++) if (ROW_OID[i] == s_focus && s_rows[i].what >= 0) { open_row(c, (int)i); std::fprintf(stderr, "[savemenu] row %d open\n", (int)i); }
     if (s_due == 3 && s_open < 0) s_since += std::chrono::hours(1);   /* a row without details */
     c->gpr[3] = 0;
@@ -240,7 +336,8 @@ bool patch_text(uint32_t e)   /* e: the entry of "Save Game" */
     if (!pm_readable(e - 12 * 2000, 12 * 4000) && !pm_readable(e - 12, 24)) return false;
     uint32_t a = e, b = e; while (pm_readable(a - 12, 12) && is_entry(a - 12)) a -= 12; while (pm_readable(b, 12) && is_entry(b)) b += 12;
     s_table = a; s_table_n = (b - a) / 12;
-    for (int i = 0; i < ROWS; i++) if (!text_entry(ROW_CMD[i])) { s_table_n = 0; return false; }
+    for (int i = 0; i < ROWS; i++) if (!text_entry(ROW_CMD[i]) || !text_entry(T_HINT)) { s_table_n = 0; return false; }
+    vm_write8(TXT + ROWS * TXT_LEN, 'x'); vm_write32(text_entry(T_HINT) + 4, TXT + ROWS * TXT_LEN);
     for (int i = 0; i < ROWS; i++) { vm_write8(TXT + i * TXT_LEN, 'x'); vm_write32(text_entry(ROW_CMD[i]) + 4, TXT + i * TXT_LEN); }
     std::fprintf(stderr, "[savemenu] texts: %u at %08X\n", s_table_n, s_table); return s_text_ok = true;
 }
@@ -292,7 +389,7 @@ void search()   /* a thread of its own: the page and the texts are loaded a whil
 }
 void start()
 {
-    const char* e = std::getenv("SAVE_MENU"); if (e && *e == '0') return;
+    const char* e = std::getenv("SAVE_MENU"); if (e && *e == '0') return; s_page_only = e && !std::strcmp(e, "page");
     ppu_register_function(FN_BUILT, native_built); ppu_register_function(FN_CMD, native_cmd); ppu_register_function(FN_TICK, native_tick);
     g_ps3_sysutil_tick = tick; std::thread(search).detach();
 }

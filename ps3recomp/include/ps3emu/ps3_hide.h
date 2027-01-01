@@ -157,26 +157,25 @@ static inline int ps3_hide_box1(const ps3_hide_one* v, __m128 mn, __m128 mx, flo
 #define HIDE_LINES 16384
 typedef struct { volatile uint32_t key, first, last, pad; } ps3_hide_seen;
 extern ps3_hide_seen g_hide_seen[HIDE_LINES][4];    /* 1 MB */
-static inline int ps3_hide_still(__m128 mn, __m128 mx)
+static inline int ps3_hide_still(__m128 mn, __m128 mx)     /* asked by walk_hide_ask (walk.h) */
 {
     uint32_t b[8]; _mm_storeu_si128((__m128i*)b, _mm_castps_si128(mn)); _mm_storeu_si128((__m128i*)(b + 4), _mm_castps_si128(mx));
     uint64_t h = 0; for (int i = 0; i < 7; i++) if (i != 3) { h = (h ^ b[i]) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
     const uint32_t key = (uint32_t)h | 1u, now = ps3_hide_ms(); ps3_hide_seen* const s = g_hide_seen[(h >> 40) % HIDE_LINES]; int o = 0;
     for (int i = 0; i < 4; i++) {
-        if (s[i].key == key) { const uint32_t f = s[i].first; if (now - s[i].last > 100) s[i].last = now; return now - f >= HIDE_STILL; }
+        if (s[i].key == key) { const uint32_t f = s[i].first; if (now - s[i].last > 100) s[i].last = now; return now - f >= HIDE_STILL || (g_lab_sw & 524288); }
         if (!s[i].key) { o = i; break; }
         if ((int32_t)(s[i].last - s[o].last) < 0) o = i;
     }
     s[o].first = now; s[o].last = now; s[o].key = key;
-    return 0;
+    return (g_lab_sw & 524288) != 0;       /* sw:524288 (test) = moving things too, as before */
 }
 /* 0 = draw it; 1 = behind the newest picture, 2 and 3 = behind a kept one */
 static inline int ps3_hide_box(ps3_hide_view* v, __m128 mn, __m128 mx, float grow)
 {
-    if (v->fits && ps3_hide_box1(&v->o[0], mn, mx, grow, 0)) return ps3_hide_still(mn, mx) || (g_lab_sw & 32768);     /* sw:32768 (test) = moving things too */
+    if (v->fits && ps3_hide_box1(&v->o[0], mn, mx, grow, 0)) return 1;
     for (int i = 1; i < v->n; i++) if (ps3_hide_box1(&v->o[i], mn, mx, grow, 0)) {
         if (!ps3_hide_box1(&v->o[0], mn, mx, 0.f, 2)) { v->refused++; return 0; }
-        if (!ps3_hide_still(mn, mx) && !(g_lab_sw & 32768)) return 0;
         v->old++; return 1 + i;
     }
     return 0;

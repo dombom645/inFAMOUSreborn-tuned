@@ -588,9 +588,10 @@ static void n_169F90(ppu_context* c)
     const uint32_t o = wa(c, 5), t = wa(c, 6); JFrame f(c, 0xF0); float k; const __m128i v = wk_be(wk_haze(c, wa(c, 3), wa(c, 4), k)); fx_put(o & ~15u, &v, 16); uint32_t u; memcpy(&u, &k, 4); vm_write32(t, u);
 }
 static void n_337030(ppu_context* c) { c->gpr[3] = wk_tree(wa(c, 3), wa(c, 4)); }
+static inline bool r19_old(); PORT_LOCAL_NS { bool rs_go(uint32_t base, uint32_t n, uint32_t limit, uint32_t size, uint32_t how); }   /* main_r19.h */
 static void n_44A5A8(ppu_context* c)
 {
-    const uint32_t a = wa(c, 3), n = wa(c, 4); static WQ q[2048]; if (n - 2 > 2046 || wa(c, 5) != 4 || rd32(wa(c, 6)) != 0xB0608) { if (n == 1 && wa(c, 5) == 4 && rd32(wa(c, 6)) == 0xB0608) return; func_0044A5A8(c); drain(c); return; }
+    const uint32_t a = wa(c, 3), n = wa(c, 4); static WQ q[2048]; if (n - 2 > 2046 || wa(c, 5) != 4 || rd32(wa(c, 6)) != 0xB0608) { if (r19_old() || !rs_go(a, n, n, wa(c, 5), wa(c, 6))) { func_0044A5A8(c); drain(c); } return; }
     for (uint32_t i = 0; i < n; i++) { const uint32_t e = rd32(a + i * 4), m = rd32(e); q[i] = { e, { (int32_t)rd32(m + 0x324), (int32_t)rd32(e + 4), (int32_t)rd32(m + 0x328), (int32_t)rd32(m + 0x32C) } }; }
     if (!wk_sort(q, n, n)) { func_0044A5A8(c); drain(c); return; }
     uint32_t t[256]; for (uint32_t i = 0; i < n;) { const uint32_t k = n - i < 256 ? n - i : 256; for (uint32_t j = 0; j < k; j++) t[j] = _byteswap_ulong(q[i + j].ea); fx_put(a + i * 4, t, k * 4); i += k; }

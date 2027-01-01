@@ -16,9 +16,22 @@ typedef struct WfCtx {
     __attribute__((aligned(32))) float epi[8]; float zs, zo, zin[4];
     u32 dl_n, dl_last, dl_zeta;                                    /* scene draws not yet reported to DLSS */
     u64 n_fast, n_old, n_build;
+    __attribute__((aligned(64))) volatile u64 cnt[4];              /* shadow lists, their draws, picture lists, their draws: written by this thread only */
 } WfCtx;
 static WfCtx* s_wf_all[CP_MAXCTX]; static volatile LONG s_wf_n;
 extern volatile u32 g_gcm_map_gen;
+/* The lists used to be counted in shared numbers with locked adds: four threads, 40,000 a frame, 1 ms of CPU at the tower. Now every
+ * context counts for itself and the report adds them up. LIVE_AB sw:131072 = the old way here, in the lists and in prep_run. */
+extern volatile int g_lab_sw;
+#define CPU2_OLD() __builtin_expect(g_lab_sw & 131072, 0)
+static long long wf_cnt_take(int k)
+{
+    static u64 last[4]; u64 v = 0; const LONG n = s_wf_n < CP_MAXCTX ? s_wf_n : CP_MAXCTX;
+    for (LONG i = 0; i < n; i++) { const WfCtx* const W = *(WfCtx* volatile*)&s_wf_all[i]; if (W) v += W->cnt[k]; }
+    const u64 d = v - last[k]; last[k] = v; return (long long)d;
+}
+/* prefetcht0. winnt.h gives _MM_HINT_T0 the number clang reads as T2, so _mm_prefetch(.., _MM_HINT_T0) fetches to the second level only */
+#define WF_PF(p) __builtin_prefetch((p), 0, 3)
 extern u32 cellGcmResolveLocated(int local, u32 offset);
 extern uint8_t* vm_base;
 static __forceinline BackendCtx* wf_tls(void) { return t_bc; }
@@ -212,6 +225,20 @@ static void wf_indices(const u8* q, int is16, u32 n, u32* dst, u32* bmn, u32* bm
         bmn[b] = mn; bmx[b] = mx;
     }
 }
+/* relay 20: a record is about 1 KB that no thread has touched for two frames, so writing it waited for main memory, line by line: a fifth of the
+ * helpers' time. Now the lines of the record after next are asked for (for writing) while this one is filled. LIVE_AB sw:1048576 = off */
+#define WF_REC_AHEAD 2u
+static __forceinline void wf_rec_copy(D3D12DrawRecord* const dr, const D3D12DrawRecord* const t)
+{
+    if (__builtin_expect(!(g_lab_sw & 1048576), 1)) { const char* const x = (const char*)(dr + WF_REC_AHEAD); for (u32 o = 0; o < sizeof *dr; o += 64) __builtin_prefetch(x + o, 1, 3); }
+#if defined(__AVX2__)
+    const char* const s = (const char*)t; char* const d = (char*)dr; size_t o = 0; _Static_assert(sizeof *dr >= 32, "");
+    for (; o + 32 <= sizeof *dr; o += 32) _mm256_storeu_si256((__m256i*)(d + o), _mm256_load_si256((const __m256i*)(s + o)));
+    if (o < sizeof *dr) _mm256_storeu_si256((__m256i*)(d + sizeof *dr - 32), _mm256_loadu_si256((const __m256i*)(s + sizeof *dr - 32)));
+#else
+    memcpy(dr, t, sizeof *dr);
+#endif
+}
 static __forceinline void wf_wc_copy(char* d, const char* s, size_t n)     /* n: a multiple of 16; d: 16-byte aligned upload memory */
 {
 #if defined(__AVX2__)
@@ -303,7 +330,7 @@ static int wf_piece(BackendCtx* bc, WfCtx* W, const rsx_state* st, VcwRing* R, c
     const u32 ib = s_ib_off; s_ib_off = ib + n * 4u; bc->merge_first_end = first + n;
     if (pq) { pq->vertex_count += span; pq->index_count += n; return 1; }
     const u32 slot = DCNT; D3D12DrawRecord* const dr = &s_d3d.draws[slot];
-    memcpy(dr, &W->t, sizeof *dr);
+    wf_rec_copy(dr, &W->t);
     dr->vertex_count = span; dr->textured = s_d3d.tex_bound; dr->begin_epoch = st->begin_epoch;
     dr->cb_slot = dr->vcb_slot = dr->fcb_slot = slot; dr->ib_off = ib; dr->index_count = n; dr->ib_stamp = s_frame_no;
     dr->pso_memo_frame = dr->srv_src_frame = s_frame_no - 2u;

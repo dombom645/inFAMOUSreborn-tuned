@@ -17,6 +17,7 @@
  */
 #pragma once
 #include "../jobmod_d46637430ef9_e5BB8/d466_loop.h"
+#include "../hand8.h"   /* h8_lut32, h8_line */
 
 #define LT_SEGS 256
 #define LT_BOLT 112u
@@ -49,6 +50,7 @@ D4_INL uint32_t lt_uint(float f)  { return !(f > 0.0f) ? 0u : f >= 4294967296.0f
 /* ---- 1/x and 1/sqrt(x). The SPU estimate only depends on the mantissa (and the exponent's parity): tables hold its
  * start and slope for one exponent, the exponent is put back with an integer add. Odd inputs go to d466_loop.h. ---- */
 typedef struct {
+    uint32_t rcp[32] __attribute__((aligned(32))), rsq[64];   /* both parts of an entry in a word: eight at a time (hand8.h) */
     SPU_ALIGN16 float rcp0[32], rcp1[32], rsq0[64], rsq1[64];
     float curve[4][40];      /* Hermite weights of start, start tangent, end tangent, end at i / 31, i = 1..31 */
     float frac[LT_SEGS];     /* 1 / i */
@@ -87,9 +89,8 @@ D4_INL __m256 lt_rcp8(__m256 x)
     const __m256i b = _mm256_castps_si256(x), e = _mm256_and_si256(_mm256_srli_epi32(b, 23), _mm256_set1_epi32(255));
     if (__builtin_expect(_mm256_movemask_epi8(_mm256_or_si256(_mm256_cmpgt_epi32(_mm256_set1_epi32(1), e), _mm256_cmpgt_epi32(e, _mm256_set1_epi32(239)))), 0))
         return lt_each8(x, lt_rcp_slow);
-    const __m256i i = _mm256_and_si256(_mm256_srli_epi32(b, 18), _mm256_set1_epi32(31));
-    const __m256 y = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_and_si256(b, _mm256_set1_epi32(0x7FFFF))), LT_S8(1.0f / 524288.0f));
-    const __m256 f = _mm256_fnmadd_ps(_mm256_i32gather_ps(s_lt.rcp1, i, 4), y, _mm256_i32gather_ps(s_lt.rcp0, i, 4));
+    const __m256 y = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_and_si256(b, _mm256_set1_epi32(0x7FFFF))), LT_S8(1.0f / 524288.0f / 16384.0f));
+    const __m256 f = h8_line(h8_lut32(s_lt.rcp, _mm256_srli_epi32(b, 18)), y);
     const __m256i rb = _mm256_add_epi32(_mm256_castps_si256(f), _mm256_slli_epi32(_mm256_sub_epi32(_mm256_set1_epi32(127), e), 23));
     const __m256 r = _mm256_castsi256_ps(_mm256_or_si256(rb, _mm256_and_si256(b, _mm256_set1_epi32((int)0x80000000u))));
     return _mm256_fmadd_ps(_mm256_fnmadd_ps(r, x, LT_S8(1.0f)), r, r);
@@ -100,8 +101,8 @@ D4_INL __m256 lt_rsqrt8(__m256 x)
     if (__builtin_expect(_mm256_movemask_epi8(_mm256_or_si256(_mm256_cmpgt_epi32(_mm256_set1_epi32(1), e), _mm256_cmpgt_epi32(e, _mm256_set1_epi32(254)))), 0))
         return lt_each8(x, lt_rsqrt_slow);
     const __m256i i = _mm256_and_si256(_mm256_srli_epi32(b, 18), _mm256_set1_epi32(63));
-    const __m256 y = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_and_si256(b, _mm256_set1_epi32(0x7FFFF))), LT_S8(1.0f / 524288.0f));
-    const __m256 f = _mm256_fnmadd_ps(_mm256_i32gather_ps(s_lt.rsq1, i, 4), y, _mm256_i32gather_ps(s_lt.rsq0, i, 4));
+    const __m256 y = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_and_si256(b, _mm256_set1_epi32(0x7FFFF))), LT_S8(1.0f / 524288.0f / 8192.0f));
+    const __m256 f = h8_line(_mm256_i32gather_epi32((const int*)s_lt.rsq, i, 4), y);
     const __m256i k = _mm256_srli_epi32(_mm256_add_epi32(e, _mm256_set1_epi32(1)), 1);
     const __m256 r = _mm256_castsi256_ps(_mm256_add_epi32(_mm256_castps_si256(f), _mm256_slli_epi32(_mm256_sub_epi32(_mm256_set1_epi32(63), k), 23)));
     return _mm256_fmadd_ps(_mm256_fnmadd_ps(x, _mm256_mul_ps(r, r), LT_S8(1.0f)), _mm256_mul_ps(r, LT_S8(0.5f)), r);
@@ -118,11 +119,11 @@ static __attribute__((noinline, cold)) void lt_init(void)   /* same values whoev
 {
     for (uint32_t i = 0; i < 32; i++) {
         const uint32_t est = 126u << 23 | (spu_frest_fraction_lut[i] & 0x7FFFFFu);
-        s_lt.rcp0[i] = d4_f(est & 0xFFFFFC00u); s_lt.rcp1[i] = d4_mul(d4_flt((int32_t)(est & 0x3FFu)), d4_f((126u - 13) << 23));
+        s_lt.rcp[i] = est; s_lt.rcp0[i] = d4_f(est & 0xFFFFFC00u); s_lt.rcp1[i] = d4_mul(d4_flt((int32_t)(est & 0x3FFu)), d4_f((126u - 13) << 23));
     }
     for (uint32_t i = 0; i < 64; i++) {
         const uint32_t est = 127u << 23 | (spu_frsqest_fraction_lut[i] & 0x7FFFFFu);
-        s_lt.rsq0[i] = d4_f(est & 0xFFFFFC00u); s_lt.rsq1[i] = d4_mul(d4_flt((int32_t)(est & 0x3FFu)), d4_f((127u - 13) << 23));
+        s_lt.rsq[i] = est; s_lt.rsq0[i] = d4_f(est & 0xFFFFFC00u); s_lt.rsq1[i] = d4_mul(d4_flt((int32_t)(est & 0x3FFu)), d4_f((127u - 13) << 23));
     }
     const float h = d4_f(0x3D042108u);   /* 1 / 31 */
     float u = d4_opaque(h);
@@ -415,10 +416,20 @@ D4_INL __m256i lt_blend8(__m256i a, __m256i b, __m256 f, __m256 g)
 D4_INL float lt_hmin(__m256 v) { __m128 m = _mm_min_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1)); m = _mm_min_ps(m, _mm_movehl_ps(m, m)); return d4_l0(_mm_min_ss(m, _mm_movehdup_ps(m))); }
 D4_INL float lt_hmax(__m256 v) { __m128 m = _mm_max_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1)); m = _mm_max_ps(m, _mm_movehl_ps(m, m)); return d4_l0(_mm_max_ss(m, _mm_movehdup_ps(m))); }
 
-/* a branch hangs on this point: move its start here, and lift its end by as much as the start rose */
-static void lt_attach(uint8_t* C, __m128 at)
+/* a branch hangs on this point: move its start here, and lift its end by as much as the start rose.
+ * FX_TIME: the start jitters, and only its way up counts, so the end climbs with every picture: a shock grenade was a round ball at 30 a second and a
+ * tall strand at 200. A branch runs straight and never uses its two tangents; there it keeps the height of its start at the last lift (+0x18), when that
+ * was (+0x1C) and a mark (+0x20). A lift is due every 48 ticks (1/30 s), and with each picture at 30 a second and below. */
+#define LT_MARK 0x4C494654u
+static void lt_attach(uint8_t* C, __m128 at, uint32_t now)
 {
-    const float dz = d4_sub(d4_lane(at, 2), d4_rf(C + 8)), up = 0.0f > dz ? 0.0f : dz;
+    float from = d4_rf(C + 8); int due = 1;
+    if (fx_time() && d4_r32(C + 0x20) == LT_MARK) {
+        const int32_t since = (int32_t)(now - d4_r32(C + 0x1C));
+        from = d4_rf(C + 0x18); due = since >= 44 || since < 0;
+        if (due) { lt_wf(C + 0x18, d4_lane(at, 2)); lt_w32(C + 0x1C, since >= 96 || since < 0 ? now : now - (uint32_t)since + 48u); }
+    }
+    const float dz = d4_sub(d4_lane(at, 2), from), up = 0.0f > dz || !due ? 0.0f : dz;
     const __m128 end = d4_finq(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(C + 12)), D4_BSWAP));
     lt_w3(C, at);
     lt_w3(C + 12, _mm_fmadd_ps(lt_unit(2), d4_sp(up), end));
@@ -621,7 +632,7 @@ static int lt_draw(uint8_t* ls, uint8_t* E, uint8_t* bolts, uint8_t* B, __m128i 
     }
 #undef LT_B
     for (uint32_t i = 0; i < n; i++)
-        if (B[0x4E + i] != 0xFF) lt_attach(bolts + B[0x4E + i] * LT_BOLT, d4_finq(d4_rq(V + i * 28)));
+        if (B[0x4E + i] != 0xFF) lt_attach(bolts + B[0x4E + i] * LT_BOLT, d4_finq(d4_rq(V + i * 28)), d4_r32(E + 0x120));
     box->lo = _mm_setr_ps(lt_hmin(lox), lt_hmin(loy), lt_hmin(loz), 1.0f);
     box->hi = _mm_setr_ps(lt_hmax(hix), lt_hmax(hiy), lt_hmax(hiz), 1.0f);
 
@@ -685,6 +696,7 @@ static void lt_branch(uint8_t* E, uint8_t* bolts, const lt_path* S, uint8_t* P, 
     }
     lt_w3(C, at);
     lt_w3(C + 12, _mm_fmadd_ps(d4_sp(d4_mul(lng, S->len)), way, at));
+    if (fx_time()) { lt_wf(C + 0x18, d4_lane(at, 2)); lt_w32(C + 0x1C, now - 48u); lt_w32(C + 0x20, LT_MARK); }
     memset(C + 0x30, 0, 12);
     C[0x64] = 0;
     const float p0 = d4_mul(d4_flt(P[0x65]), LT_U255), p = d4_fma(d4_sub(1.0f, p0), s, p0);

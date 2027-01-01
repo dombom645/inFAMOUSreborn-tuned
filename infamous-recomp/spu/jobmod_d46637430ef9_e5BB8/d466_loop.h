@@ -17,8 +17,29 @@
 #pragma once
 #include <immintrin.h>
 #include <string.h>
+#include <stdlib.h>
 
 #define D4_INL static inline __attribute__((always_inline))
+
+/* FX_TIME (2027-01-01; on, FX_TIME=0 = as the game does it): effects that went by the picture instead of by time. The game was made for 30 pictures a
+ * second. Off in replays and while the handwritten code is compared with the translated one. At 30 and below nothing changes, bit for bit.
+ *   particles: angle and speed are kept as 16-bit floats, cut off at every picture. At 240 a second that eats eight times as much, so they turned and
+ *              rose too slowly: what is cut off now carries over at random, so that the loss on average is the one of 30 pictures (fx_carry).
+ *   lightning: the end of a side branch is lifted whenever its start went up since the last picture, never lowered: now 30 times a second (lt_attach). */
+static int s_fx_time = -1;
+static __attribute__((noinline, cold)) int fx_time_init(void)
+{
+    const char* e = getenv("FX_TIME"); const char* const m = getenv("SPU_NATIVE");
+    return s_fx_time = !(e && *e == '0') && !getenv("SPU_JOBREPLAY") && (!m || !*m || *m == '1');
+}
+D4_INL int fx_time(void) { return __builtin_expect(s_fx_time < 0, 0) ? fx_time_init() : s_fx_time; }
+/* v with up to one step of the 16-bit float (13 bits of the 32-bit one) added to each lane, away from zero; k = 0 (30 a second) .. 1 */
+D4_INL __m128 fx_carry(__m128 v, uint32_t seed, __m128 k)
+{
+    __m128i r = _mm_mullo_epi32(_mm_add_epi32(_mm_set1_epi32((int)seed), _mm_setr_epi32(0x1D3B5A77, 0x5C0F1E35, (int)0x9B8C0D13, (int)0xE2A7C4F1)), _mm_set1_epi32((int)0x9E3779B1));
+    r = _mm_mullo_epi32(_mm_xor_si128(r, _mm_srli_epi32(r, 15)), _mm_set1_epi32((int)0x85EBCA77));
+    return _mm_castsi128_ps(_mm_add_epi32(_mm_castps_si128(v), _mm_cvttps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_srli_epi32(r, 19)), k))));
+}
 
 /* ---- bits and memory ---- */
 D4_INL float    d4_f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
@@ -254,6 +275,7 @@ static int d466_particles(spu_context* ctx)
     const int hfade = E[0x7D] != 0;
 
     uint32_t n = 0, nv = nv0; int reached = 0;
+    const int carry = fx_time() && dt > 0.0f && dt < 0.0325f; const __m128 ck = _mm_set1_ps(carry ? 1.0f - 30.0f * dt : 0.0f);   /* FX_TIME */
     for (uint32_t i = 0; i < count; i++) {
         const uint8_t* const P = ls + pool + i * 32;
         const int32_t birth = (int32_t)d4_r32(P + 12);
@@ -270,7 +292,8 @@ static int d466_particles(spu_context* ctx)
         const __m128i posb = _mm_shuffle_epi8(_mm_castps_si128(pos), D4_BSWAP);
         _mm_storeu_si128((__m128i*)O, _mm_blend_epi16(posb, q0, 0xC0));
         _mm_storeu_si128((__m128i*)(O + 16), q1);
-        const uint64_t hv = d4_f2h3(v);
+        const uint32_t seed = (uint32_t)now * 0x2545F491u + i * 0x6C8E9CF5u + (uint32_t)birth;
+        const uint64_t hv = d4_f2h3(carry ? fx_carry(v, seed, ck) : v);
         memcpy(O + 18, &hv, 6);
         if (birth > now) continue;
 
@@ -290,7 +313,7 @@ static int d466_particles(spu_context* ctx)
             const float rnd = d4_mul(d4_flt(O[28]), d4_f(0x3B808080u));
             float a = d4_fma(d4_fma(rnd, d4_sub(spin1, spin0), spin0), dt, ang);
             if (d4_neg(pi) > a || a > pi) a = d4_sub(d4_mod(d4_add(a, pi), twopi, twopi_est), pi);
-            d4_w16(O + 26, d4_f2h(a));
+            d4_w16(O + 26, d4_f2h(carry ? d4_l0(fx_carry(_mm_set_ss(a), seed + 0x3C6EF372u, ck)) : a));
             break; }
         case 3: {
             const float q = d4_dot3(_mm_mul_ps(v, v));

@@ -1414,6 +1414,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A PARAM.SFO with just the title id.
+    fn sfo(id: &str) -> Vec<u8> {
+        let mut d = b"\0PSF".to_vec();
+        for v in [0x0101u32, 36, 48, 1] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(&[0, 0, 4, 2, 10, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0]);
+        d.extend_from_slice(b"TITLE_ID\0\0\0\0");
+        d.extend_from_slice(id.as_bytes());
+        d.resize(48 + 16, 0);
+        d
+    }
+
+    #[test]
+    fn discs_the_setup_accepts() {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("discs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("PS3_GAME/USRDIR")).unwrap();
+        let ids = Manifest::parse(include_str!("../infamous.toml"))
+            .unwrap()
+            .title_ids();
+        let check = |id: &str| {
+            std::fs::write(d.join("PS3_GAME/PARAM.SFO"), sfo(id)).unwrap();
+            check_game(&GameSource::Folder(d.clone()), &ids)
+        };
+        for id in ["BCES00220", "BCES00591", "BCES00609", "BCUS98119"] {
+            assert_eq!(check(id).ok().map(|i| i.title_id).as_deref(), Some(id));
+        }
+        assert!(matches!(
+            check("BCES01143"),
+            Err(GameProblem::WrongGame { .. })
+        ));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     #[test]
     fn installer_arguments_keep_their_spaces() {
         let args = ["modify", "--installPath", r"C:\Program Files (x86)\It's VS"].map(String::from);

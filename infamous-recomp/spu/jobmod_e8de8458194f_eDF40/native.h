@@ -5,6 +5,7 @@
  * Stage 2b: nat_e8de_* below are written by hand from those (procgen_spec.py `calls` makes the generated procedures
  * call them); each falls back to its natp_* twin on the rare paths (buffer flush) and when an input is out of shape.
  *
+ * ATOMIC 0x00012088 nat_e8de_add 0
  * NATIVE 0x00009838 nat_hand2_e8de_9838 0x350
  * NATIVE 0x0000B2C8 nat_hand2_e8de_B2C8 0x160
  * NATIVE 0x00005DE8 nat_hand2_e8de_5DE8 0xA0
@@ -31,6 +32,8 @@
  * LOOPCALL 0x00005348 0x000063D8 0x00008140 0x00009838 0x0000B2C8 0x0000C2F8
  */
 #include "spu_native.h"
+#include "spu_native_add.h"
+SPU_NATIVE_ADD(nat_e8de_add, 0x12088)   /* the shared counters */
 #include "native_gen.h"
 #include "native_loop.h"
 
@@ -487,6 +490,8 @@ out:
 }
 
 #include "items2.h"
+#include "../../more_e8de.h"    /* not in this folder: generated.include in infamous.toml */
+#include "../../items3_e8de.h"
 
 /* 0x1202C: the job clears its data area 16 bytes a time on every start; all but the last 16 at once here */
 D4_INL void e8_fill(spu_context* ctx)

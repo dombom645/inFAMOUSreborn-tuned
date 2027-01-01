@@ -2109,7 +2109,7 @@ skip_inject: ;
               }
           }
           g_pad_file_held = held_n > 0 ? held_mask : 0;   /* v219: the in-game UI overlay reads it too */
-          if (held_n > 0) { held_n--;
+          if (held_n > 0 && held_n-- > 0 && !pad_gate_block) {   /* as from a real pad: the game does not see it while a menu of the port is open */
               data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(held_mask & 0xFF);
               data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((held_mask >> 8) & 0xFF); }
       } }
@@ -2172,6 +2172,7 @@ skip_inject: ;
         data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = g_pf_stick[2];
         data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = g_pf_stick[3];
     }
+    if (port_no == 0) { extern int rsx_reflex_test_stick(void); const int rxs = rsx_reflex_test_stick(); if (rxs >= 0) data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = (u16)rxs; }   /* RX_TEST, rsx_reflex.h */
     if (port_no == 0 && s_mc_btn) {   /* v219 MEMCMD goto: jump / let go */
         data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(s_mc_btn & 0xFF);
         data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((s_mc_btn >> 8) & 0xFF);

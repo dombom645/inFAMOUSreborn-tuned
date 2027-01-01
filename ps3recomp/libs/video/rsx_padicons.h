@@ -27,6 +27,7 @@ static u8* volatile s_pi_guest = NULL;   /* the game's icon font picture, kept f
 static int s_pi_state = 0;            /* 0 not looked for yet, 1 there, -1 not there */
 static int s_pi_show = -1;            /* the set drawn this frame, -1 none; changed only by pi_frame */
 static int s_pi_noglow = 0;           /* a mod replaces the L1 / R1 / L2 plates but not the signal behind them: ours would not fit */
+extern volatile int g_ui_pad_shown;   /* rsx_ui_overlay.c: the set on show + 1 (= PAD_KIND_*), 0 the game's own */
 extern volatile int g_ui_pad_icons;   /* rsx_ui_overlay.c: -1 env, 0 automatic, 1 original, 2.. = set + 2 */
 static int s_pi_cross = 0;            /* 1 = leave the game's cross: the player wants it, or a mod draws the four buttons */
 extern volatile int g_ui_pad_cross;   /* rsx_ui_overlay.c: -1 env, 0 hidden, 1 shown */
@@ -114,6 +115,7 @@ static void pi_frame(void)
         else if (!InterlockedExchange(&s_pi_set[want].busy, 1)) { HANDLE t = CreateThread(NULL, 0, pi_thread, (LPVOID)(INT_PTR)want, 0, NULL); if (t) CloseHandle(t); }
     }
     if (show != s_pi_show) { s_pi_show = show; static int n = 0; if (n < 40) { n++; fprintf(stderr, "[PADICONS] icons: %s (%s)%c", show < 0 ? "the game's own" : s_pi_set[show].name, c == 0 ? "automatic" : "chosen", 10); } }
+    g_ui_pad_shown = show + 1;
     static int cenv = -1; if (cenv < 0) { const char* e = getenv("PAD_CROSS"); cenv = e && *e == '1'; }
     s_pi_cross = g_ui_pad_cross >= 0 ? g_ui_pad_cross : cenv;
     if (show >= 0 && s_pm_tab) {

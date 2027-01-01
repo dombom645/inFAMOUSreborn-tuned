@@ -4,18 +4,17 @@
 #pragma once
 #include "jobmod_d46637430ef9_e5BB8/d466_loop.h"
 
-typedef struct { SPU_ALIGN16 float rcp0[32], rcp1[32], rsq0[64], rsq1[64]; } h8_tables;
-static h8_tables s_h8; static volatile int s_h8_ready;
+/* relay 20: start (upper 22 bits) and slope (lower 10) of an entry share a word, so one lookup does for both; 32 entries are looked up with shuffles.
+ * All 2^32 inputs compared with the two lookups before (_bench/_t/r20/est.c) */
+typedef struct { uint32_t rcp[32], rsq[64]; float rcp0[32], rcp1[32]; } h8_tables;   /* rcp0, rcp1: for one value at a time */
+static h8_tables s_h8 __attribute__((aligned(32))); static volatile int s_h8_ready;
 static __attribute__((noinline, cold)) void h8_init(void)   /* same values whoever runs it: two threads at once is fine */
 {
     for (uint32_t i = 0; i < 32; i++) {
-        const uint32_t est = 126u << 23 | (spu_frest_fraction_lut[i] & 0x7FFFFFu);
+        const uint32_t est = s_h8.rcp[i] = 126u << 23 | (spu_frest_fraction_lut[i] & 0x7FFFFFu);
         s_h8.rcp0[i] = d4_f(est & 0xFFFFFC00u); s_h8.rcp1[i] = d4_mul(d4_flt((int32_t)(est & 0x3FFu)), d4_f((126u - 13) << 23));
     }
-    for (uint32_t i = 0; i < 64; i++) {
-        const uint32_t est = 127u << 23 | (spu_frsqest_fraction_lut[i] & 0x7FFFFFu);
-        s_h8.rsq0[i] = d4_f(est & 0xFFFFFC00u); s_h8.rsq1[i] = d4_mul(d4_flt((int32_t)(est & 0x3FFu)), d4_f((127u - 13) << 23));
-    }
+    for (uint32_t i = 0; i < 64; i++) s_h8.rsq[i] = 127u << 23 | (spu_frsqest_fraction_lut[i] & 0x7FFFFFu);
     __asm__ __volatile__("" ::: "memory");
     s_h8_ready = 1;
 }
@@ -46,14 +45,25 @@ static __attribute__((noinline, cold)) __m256 h8_rcp_est_slow(__m256 x)
     for (int i = 0; i < 8; i++) a[i] = d4_rcp_est(a[i]);
     return _mm256_loadu_ps(a);
 }
+D4_INL __m256i h8_lut32(const uint32_t* t, __m256i i)   /* t[i & 31] */
+{
+#define H8_PM(k) _mm256_permutevar8x32_ps(_mm256_load_ps((const float*)(t + 8 * (k))), i)
+    const __m256 b3 = _mm256_castsi256_ps(_mm256_slli_epi32(i, 28)), b4 = _mm256_castsi256_ps(_mm256_slli_epi32(i, 27));
+    return _mm256_castps_si256(_mm256_blendv_ps(_mm256_blendv_ps(H8_PM(0), H8_PM(1), b3), _mm256_blendv_ps(H8_PM(2), H8_PM(3), b3), b4));
+#undef H8_PM
+}
+/* start - slope * y; y is the rest of the mantissa, already times the slope's scale */
+D4_INL __m256 h8_line(__m256i t, __m256 y)
+{
+    return _mm256_fnmadd_ps(_mm256_cvtepi32_ps(_mm256_and_si256(t, H8_I(0x3FF))), y, _mm256_castsi256_ps(_mm256_andnot_si256(H8_I(0x3FF), t)));
+}
 D4_INL __m256 h8_rcp_est(__m256 x)
 {
     const __m256i b = _mm256_castps_si256(x), e = _mm256_and_si256(_mm256_srli_epi32(b, 23), H8_I(255));
     if (__builtin_expect(_mm256_movemask_epi8(_mm256_or_si256(_mm256_cmpgt_epi32(H8_I(1), e), _mm256_cmpgt_epi32(e, H8_I(239)))), 0))
         return h8_rcp_est_slow(x);
-    const __m256i i = _mm256_and_si256(_mm256_srli_epi32(b, 18), H8_I(31));
-    const __m256 y = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_and_si256(b, H8_I(0x7FFFF))), H8_S(1.0f / 524288.0f));
-    const __m256 f = _mm256_fnmadd_ps(_mm256_i32gather_ps(s_h8.rcp1, i, 4), y, _mm256_i32gather_ps(s_h8.rcp0, i, 4));
+    const __m256 y = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_and_si256(b, H8_I(0x7FFFF))), H8_S(1.0f / 524288.0f / 16384.0f));
+    const __m256 f = h8_line(h8_lut32(s_h8.rcp, _mm256_srli_epi32(b, 18)), y);
     const __m256i rb = _mm256_add_epi32(_mm256_castps_si256(f), _mm256_slli_epi32(_mm256_sub_epi32(H8_I(127), e), 23));
     return _mm256_castsi256_ps(_mm256_or_si256(rb, _mm256_and_si256(b, H8_I(0x80000000u))));
 }
@@ -75,8 +85,8 @@ D4_INL __m256 h8_rsqrt_est(__m256 x)   /* x >= 0 */
     if (__builtin_expect(_mm256_movemask_epi8(_mm256_or_si256(_mm256_cmpgt_epi32(H8_I(1), e), _mm256_cmpgt_epi32(e, H8_I(254)))), 0))
         return h8_rsqrt_est_slow(x);
     const __m256i i = _mm256_and_si256(_mm256_srli_epi32(b, 18), H8_I(63));
-    const __m256 y = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_and_si256(b, H8_I(0x7FFFF))), H8_S(1.0f / 524288.0f));
-    const __m256 f = _mm256_fnmadd_ps(_mm256_i32gather_ps(s_h8.rsq1, i, 4), y, _mm256_i32gather_ps(s_h8.rsq0, i, 4));
+    const __m256 y = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_and_si256(b, H8_I(0x7FFFF))), H8_S(1.0f / 524288.0f / 8192.0f));
+    const __m256 f = h8_line(_mm256_i32gather_epi32((const int*)s_h8.rsq, i, 4), y);
     const __m256i k = _mm256_srli_epi32(_mm256_add_epi32(e, H8_I(1)), 1);
     return _mm256_castsi256_ps(_mm256_add_epi32(_mm256_castps_si256(f), _mm256_slli_epi32(_mm256_sub_epi32(H8_I(63), k), 23)));
 }

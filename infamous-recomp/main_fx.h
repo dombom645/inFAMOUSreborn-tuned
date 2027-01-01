@@ -302,7 +302,7 @@ void fx_end(ppu_context* c, uint32_t L, V& at, V& way)
     const uint32_t o = rd32(L + 0x30); if (!o) { at = ldg(L); way = ldg(L + 0x10); return; }
     JFrame f(c, 0x130); const uint32_t a = f.b + 0x80, b = f.b + 0xD0; const uint32_t spot = rd32(L + 0x34);
     if (spot != 0xFFFFFFFF) { c->gpr[3] = o + 0x164; c->gpr[4] = spot; c->gpr[5] = a; c->gpr[6] = a + 16; func_0008AFF8(c); drain(c); at = ldg(a); way = jmad(ldg(a + 16), ldg(L + 0x20), _mm_setzero_ps()); return; }
-    V m[4]; fx_part(c, o, rd32(L + 0x38), m); at = jpoint(m, ldg(L)); fx_mat(a, m); c->gpr[3] = a; c->gpr[5] = b; c->gpr[4] = 0; c->gpr[6] = 0; func_003814A0(c); drain(c);
+    V m[4]; fx_part(c, o, rd32(L + 0x38), m); at = jpoint(m, ldg(L)); fx_mat(a, m); c->gpr[3] = a; c->gpr[5] = b; c->gpr[4] = 0; c->gpr[6] = 0; func_003814A0_nat(c); drain(c);
     for (int i = 0; i < 3; i++) m[i] = ldg(b + 16 * i); way = jdir(m, ldg(L + 0x10));
 }
 bool fx_bolt(ppu_context* c, uint32_t out, uint32_t kind, uint32_t mid, uint32_t tail, uint32_t n, uint32_t frame, uint32_t look, uint32_t ca, uint32_t cb)

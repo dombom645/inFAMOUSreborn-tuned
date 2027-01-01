@@ -260,6 +260,16 @@ void sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_
             snprintf(host_path, (size_t)host_path_size, "%s", alt2);
     }
     ps3_vfs_ps3game_fallback(host_path, (size_t)host_path_size);
+
+    /* The disc as cellFs sees it: a title started with the path of its EBOOT has no PS3_VFS_ROOT, so the root here is still the
+     * current directory and not the one derived from that path (ppu_vfs_root). inFamous opens one file of the disc this way, the picture
+     * of its saves. Only for a file that is not where the lines above look and is there. */
+    if (strncmp(ps3_path, "/dev_bdvd/", 10) == 0 && stat(host_path, &st) != 0) {
+        extern const char* ppu_vfs_root; char disc[1024];
+        snprintf(disc, sizeof disc, "%s/%s", ppu_vfs_root ? ppu_vfs_root : ".", ps3_path + 10);
+        fs_normalize_sep(disc); ps3_vfs_ps3game_fallback(disc, sizeof disc);
+        if (stat(disc, &st) == 0) snprintf(host_path, (size_t)host_path_size, "%s", disc);
+    }
 }
 
 /* ---------------------------------------------------------------------------

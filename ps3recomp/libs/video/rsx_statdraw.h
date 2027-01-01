@@ -145,7 +145,7 @@ static void sd_hint(rsx_state* st, const u8* p)
 static D3D12DrawRecord* sd_record(BackendCtx* bc, WfCtx* W, rsx_state* st, int vs, u32 at, u32 n, u32 verts)
 {
     const u32 slot = DCNT; D3D12DrawRecord* const dr = &s_d3d.draws[slot];
-    memcpy(dr, &W->t, sizeof *dr);
+    wf_rec_copy(dr, &W->t);
     dr->vertex_count = verts; dr->textured = s_d3d.tex_bound; dr->begin_epoch = st->begin_epoch;
     dr->cb_slot = dr->vcb_slot = dr->fcb_slot = slot; dr->ib_off = 0; dr->index_count = 0; dr->ib_stamp = s_frame_no - 2u;
     dr->pso_memo_frame = dr->srv_src_frame = s_frame_no - 2u;
@@ -153,7 +153,7 @@ static D3D12DrawRecord* sd_record(BackendCtx* bc, WfCtx* W, rsx_state* st, int v
     if (W->sampok) dr->samp_tbl = W->t.samp_tbl; else { dr->samp_tbl = W->t.samp_tbl = samp_table_for_draw(dr); W->sampok = 1; }
     dr->vs_idx = vs; dr->sd_first = at; dr->sd_n = n; dr->sd_stamp = s_frame_no;
     DCNT++; bc->merge_prev_draw = 0;
-    SDN(SDN_LISTS, 1); SDN(SDN_DRAWS, n);
+    if (CPU2_OLD()) { SDN(SDN_LISTS, 1); SDN(SDN_DRAWS, n); } else { W->cnt[0]++; W->cnt[1] += n; }
     return dr;
 }
 /* the matrices and draw arguments of a list; in the jobs' float mode */
@@ -162,7 +162,7 @@ static __attribute__((noinline)) u32 sd_fill(const u8* p, u32 n, u32 at, float* 
     SdView v; const u8* const ids = p + 80; u32 verts = 0; sd_view(&v, p);
     for (u32 k = 0; k < n; k++, m += 16, a += 5) {
         const u32 w = sd_be(ids + 4 * k); const SdEnt* const e = &g_sd_ent[w & ~SD_PULL]; __m128 o[4];
-        if (k + 3 < n) { const char* const q = (const char*)&g_sd_ent[sd_be(ids + 4 * k + 12) & ~SD_PULL]; _mm_prefetch(q, _MM_HINT_T0); _mm_prefetch(q + 64, _MM_HINT_T0); }
+        if (k + 3 < n) { const char* const q = (const char*)&g_sd_ent[sd_be(ids + 4 * k + 12) & ~SD_PULL]; WF_PF(q); WF_PF(q + 64); }
         sd_mvp(&v, e->m, (w & SD_PULL) != 0, o);
         for (int i = 0; i < 4; i++) _mm_stream_ps(m + 4 * i, o[i]);
         a[0] = e->n; a[1] = 1; a[2] = e->ifirst; a[3] = e->vbase; a[4] = at + k;
@@ -180,7 +180,11 @@ static int sd_list(rsx_state* st, const u8* p, u32 n)
     if (bc->vpk != 1 || !bc->vlay || bc->vfa[0].mode != 1 || st->vertex_base_index || !sd_plain_def(bc->vfa[0].def, bc->vfa[0].n) || s_d3d.vp_vs[W->vsi].hash != W->vsh || DCNT >= DCAP) return 0;
     const int vs = sd_vs(W->vsi, W->vsh); if (vs < 0) return 0;
     const u32 fmt = sd_fmt(bc->vfa[0].type, bc->vfa[0].n, bc->vfa[0].stride, bc->vlay); const u8* const ids = p + 80;
-    for (u32 k = 0; k < n; k++) { const u32 i = sd_be(ids + 4 * k) & ~SD_PULL; if (i - 1u >= SD_ENTS - 1u || g_sd_ent[i].fmt != fmt) return 0; }
+    const u32 pf = CPU2_OLD() ? 0u : 8u;                         /* the first look at every entry is here, so the waiting was too */
+    for (u32 k = 0; k < pf && k < n; k++) { const char* const q = (const char*)&g_sd_ent[sd_be(ids + 4 * k) & (SD_ENTS - 1u)]; WF_PF(q); WF_PF(q + 64); }
+    for (u32 k = 0; k < n; k++) { const u32 i = sd_be(ids + 4 * k) & ~SD_PULL;
+        if (pf && k + pf < n) { const char* const q = (const char*)&g_sd_ent[sd_be(ids + 4 * (k + pf)) & (SD_ENTS - 1u)]; WF_PF(q); WF_PF(q + 64); }
+        if (i - 1u >= SD_ENTS - 1u || g_sd_ent[i].fmt != fmt) return 0; }
     const int par = s_d3d.vp_parity; const u32 at = (u32)InterlockedExchangeAdd(&s_sd_used[par], (LONG)n);
     if (at + n > s_sd_ring[par]) return 0;
     const unsigned c = sd_fp_job(); const u32 verts = sd_fill(p, n, at, s_sd_matp[par] + (size_t)at * 16u, s_sd_argp[par] + (size_t)at * 5u); sd_fp_back(c);
@@ -434,7 +438,7 @@ static __attribute__((noinline)) void sd_frame(void)
             SDN(SDN_CHKBAD, 1); static int w = 0; if (w++ < 20) fprintf(stderr, "[SHADOW_LISTS] CHECK: entry %u (record %08X) changed without a sign%c", i, e->rec, 10), sus_say("[SHADOW_LISTS]", &s_sd_l, i, (const u32[]){ e->rec, e->mesh, e->matrix, e->place }, 4, s_sd_born[i]); sd_kill(i); } }
     g_sd_on = !s_sd_from_draws && !(s_sd_ab && g_lab_on && (g_lab_arm & 1));
     SDN(SDN_TSC, hz_tsc() - t0);
-    if (g_sd_tick % s_sd_rep == 0) { LONG64 v[13]; for (int i = 0; i < 13; i++) v[i] = InterlockedExchange64(&s_sdn[i], 0);
+    if (g_sd_tick % s_sd_rep == 0) { LONG64 v[13]; for (int i = 0; i < 13; i++) v[i] = InterlockedExchange64(&s_sdn[i], 0); v[SDN_LISTS] += wf_cnt_take(0); v[SDN_DRAWS] += wf_cnt_take(1);
         fprintf(stderr, "[SHADOW_LISTS] %u frames: %.0f lists with %.0f draws a frame, %.1f draws the old way; %.1f hints, %.2f new entries (%.1f KB) a frame, %lld refused; %lld ended by a write, %lld written but the same; %u entries on %u pages, %u + %u MB; %.3f ms a frame; checked %lld, bad %lld (%lld just written)%c",
             s_sd_rep, v[SDN_LISTS] / (double)s_sd_rep, v[SDN_DRAWS] / (double)s_sd_rep, v[SDN_OLD] / (double)s_sd_rep, v[SDN_HINTS] / (double)s_sd_rep, v[SDN_NEW] / (double)s_sd_rep, v[SDN_BYTES] / (double)s_sd_rep / 1024.0, v[SDN_REFUSED], v[SDN_KILL], v[SDN_SAME], s_sd_nent - 1u - s_sd_nfree, s_sd_l.npg, (u32)(s_sd_v.used >> 20), (u32)(s_sd_i.used >> 20), v[SDN_TSC] / tick_us / (s_sd_rep * 1e3), v[SDN_CHK], v[SDN_CHKBAD], v[SDN_LATE], 10); }
 }

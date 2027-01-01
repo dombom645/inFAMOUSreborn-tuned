@@ -5,6 +5,7 @@
  * 100 frames a second on every step is too small, only slow frames get through, and the music stays silent or far too quiet.
  * Here the method sees an old volume that is far away whenever the volume changed at all, so every step arrives, as at 30 fps.
  * SOUND_FADE_FIX=0 = as before. */
+void func_00289FB8_nat(ppu_context*);
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
 static void sound_vol(ppu_context* ctx, void (*fn)(ppu_context*))
 {
@@ -15,7 +16,7 @@ static void sound_vol(ppu_context* ctx, void (*fn)(ppu_context*))
 }
 static void sound_vol_a(ppu_context* ctx) { sound_vol(ctx, func_002887E0); }
 static void sound_vol_b(ppu_context* ctx) { sound_vol(ctx, func_002896C0); }
-static void sound_vol_c(ppu_context* ctx) { sound_vol(ctx, func_00289FB8); }
+static void sound_vol_c(ppu_context* ctx) { sound_vol(ctx, func_00289FB8_nat); }
 /* The helicopter of "Hunt for the Ray Sphere" swings under its path. Its script works out the new turn speed w once a frame, whatever the
  * frame's length: w += -0.1 * tilt - 0.375 * w * |w|^2 + (what the change of the path's speed adds). Made for 30 frames a second. In shorter
  * frames the pull and the drag come too often and the push of the first frames is stronger; from about 120 a second on w can grow without end within
@@ -48,6 +49,6 @@ static void turn_speed(ppu_context* ctx)
 extern "C" void sound_fade_init(void)
 {
     const char* h = getenv("HIGH_FPS_FIX"); if (!h || *h != '0') ppu_register_function(PGM(0x2802F8), turn_speed);
-    const char* e = getenv("SOUND_FADE_FIX"); if (e && *e == '0') return;
+    const char* e = getenv("SOUND_FADE_FIX"); if (e && *e == '0') return; s_sn_fade = true;
     ppu_register_function(PGM(0x2887E0), sound_vol_a); ppu_register_function(PGM(0x2896C0), sound_vol_b); ppu_register_function(PGM(0x289FB8), sound_vol_c);
 }

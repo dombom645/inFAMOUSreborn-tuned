@@ -23,11 +23,29 @@
 #include <cstring>
 #include <vector>
 
+/* The stores of everything below: the same rule the translated code uses (ppu_memory_v243.h): one byte per 128-byte line says whether somebody watches it (an SPU's reservation, a texture,
+ * a register); if not, a plain store, else the careful function. The handwritten functions used to call the careful one for every value (2026-12-30, second pass). NAT_SLOW_STORES = as before. */
+extern "C" unsigned char g_v243a_stflag[];
+PORT_LOCAL_NS {
+inline void nat_w8(uint32_t a, uint8_t v) { if (__builtin_expect(!(g_v243a_stflag[a >> 7] & 3u), 1)) vm_base[a] = v; else vm_write8(a, v); }
+inline void nat_w16(uint32_t a, uint16_t v) { if (__builtin_expect(!(g_v243a_stflag[a >> 7] & 3u), 1)) { v = _byteswap_ushort(v); memcpy(vm_base + a, &v, 2); } else vm_write16(a, v); }
+inline void nat_w32(uint32_t a, uint32_t v) { if (__builtin_expect(!(g_v243a_stflag[a >> 7] & 7u), 1)) { v = _byteswap_ulong(v); memcpy(vm_base + a, &v, 4); } else vm_write32(a, v); }
+inline void nat_w64(uint32_t a, uint64_t v) { if (__builtin_expect(!(g_v243a_stflag[a >> 7] & 3u), 1)) { v = _byteswap_uint64(v); memcpy(vm_base + a, &v, 8); } else vm_write64(a, v); }
+inline void nat_w128(uint32_t a, const void* p) { a &= ~15u; if (__builtin_expect(!(g_v243a_stflag[a >> 7] & 3u), 1)) _mm_storeu_si128((__m128i*)(vm_base + a), _mm_loadu_si128((const __m128i*)p)); else ppu_stvx16(a, p); }
+}
+#ifndef NAT_SLOW_STORES
+#define vm_write8(a, v) nat_w8((uint32_t)(a), (uint8_t)(v))
+#define vm_write16(a, v) nat_w16((uint32_t)(a), (uint16_t)(v))
+#define vm_write32(a, v) nat_w32((uint32_t)(a), (uint32_t)(v))
+#define vm_write64(a, v) nat_w64((uint32_t)(a), (uint64_t)(v))
+#define ppu_stvx16(a, p) nat_w128((uint32_t)(a), p)
+#endif
 #ifndef TR_OFF   /* the hints of the second pass (main_trail.h); TR_OFF only to measure what they are worth */
 #define TR_PRE(a) _mm_prefetch((const char*)vm_base + (uint32_t)(a), _MM_HINT_T0)
 #else
 #define TR_PRE(a) ((void)0)
 #endif
+void func_00362588_nat(ppu_context*); void func_00362820_nat(ppu_context*); void func_0037A1B0_nat(ppu_context*); void func_00355280_nat(ppu_context*); void func_003814A0_nat(ppu_context*);
 /* ---- 00369118: line v2 -> v3 against a plane tree; writes the solid stretches found (0x70 bytes each) to r10, at most r9, returns how many.
  * tree r3: +0 planes (4 floats), +8 nodes (u16 plane, s16 child behind it, s16 child in front; below 0 = leaf), +18 s16 root. Nodes end at r4. */
 PORT_LOCAL_NS {
@@ -112,7 +130,7 @@ inline NearK near_k(const ppu_context* ctx)
 }
 inline __m128i bsw() { return _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12); }
 inline __m128 ldv(const void* p) { return _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)p), bsw())); }
-inline void stv(uint32_t ea, __m128 v) { alignas(16) uint8_t t[16]; _mm_store_si128((__m128i*)t, _mm_shuffle_epi8(_mm_castps_si128(v), bsw())); ppu_stvx16(ea, t); }
+inline void stv(uint32_t ea, __m128 v) { const __m128i t = _mm_shuffle_epi8(_mm_castps_si128(v), bsw()); const uint32_t a = ea & ~15u; if (__builtin_expect(!(g_v243a_stflag[a >> 7] & 3u), 1)) _mm_storeu_si128((__m128i*)(vm_base + a), t); else { alignas(16) uint8_t b[16]; _mm_store_si128((__m128i*)b, t); (ppu_stvx16)(ea, b); } }
 inline __m128 noz(__m128 v) { return _mm_blend_ps(v, _mm_setzero_ps(), 4); }
 }
 static void n_385F48(ppu_context* ctx)
@@ -352,7 +370,7 @@ bool pair_parts(ppu_context* ctx, uint32_t world, uint32_t O, uint32_t I, uint32
     auto take = [&] {   /* the work block, for the part with the most corners */
         int32_t n = 0; for (uint32_t a = rd32(O + 0x80); a; a = rd32(a + 0x94)) { const int32_t v = (int32_t)rd32(rd32(a + 0xA0) + 0x48); if (n < v) n = v; }
         n = n + 1 > 0x2AA9 ? 0x2AAA : n + 1; scratch = true;
-        ctx->gpr[3] = rd32(glob - 0x8000); pcall(ctx, func_00362588, PGM(0x0035F5BC)); ctx->gpr[4] = (uint64_t)(int64_t)n; ctx->gpr[3] = ctx->gpr[1] + 0xB0; pcall(ctx, func_00368CD8, PGM(0x0035F5CC)); };
+        ctx->gpr[3] = rd32(glob - 0x8000); pcall(ctx, func_00362588_nat, PGM(0x0035F5BC)); ctx->gpr[4] = (uint64_t)(int64_t)n; ctx->gpr[3] = ctx->gpr[1] + 0xB0; pcall(ctx, func_00368CD8, PGM(0x0035F5CC)); };
     if (g_pair_eager && !dry) take();
     parts_flags(P); const uint32_t I_hits = rd32(I + 0xBC), I_is = rd32(I + 0xB8); float si[4]; sphere(I + 0x20, si);
     for (int pi = 0; pi < P.n; pi += 8) {
@@ -401,7 +419,7 @@ bool pair_parts(ppu_context* ctx, uint32_t world, uint32_t O, uint32_t I, uint32
         }
     }
     if (dry) return true;
-    if (scratch) { ctx->gpr[3] = ctx->gpr[1] + 0xB0; pcall(ctx, func_003688E8, PGM(0x0035F80C)); ctx->gpr[3] = rd32(glob - 0x8000); pcall(ctx, func_00362820, PGM(0x0035F818)); }
+    if (scratch) { ctx->gpr[3] = ctx->gpr[1] + 0xB0; pcall(ctx, func_003688E8, PGM(0x0035F80C)); ctx->gpr[3] = rd32(glob - 0x8000); pcall(ctx, func_00362820_nat, PGM(0x0035F818)); }
     if (rd32(F + 0x94)) { ctx->gpr[3] = ctx->gpr[1] + 0x94; pcall(ctx, func_004A7BA0, PGM(0x0035F824)); }
     return true;
 }
@@ -476,8 +494,14 @@ extern "C" { extern volatile int g_lab_far; }
 #include "main_r17.h"
 #include "main_r17b.h"
 #include "main_sound.h"
+#include "main_r19.h"
 #include "main_fade.h"
 #include "main_cmds.h"
+/* tools/call_hooks.py, 001BB430 and 001B6758: a table of the search for a ledge to grab is full (0: 256 edges, 1 and 2: 32 at the same moment) */
+void ps3_grab_full(int which)
+{
+    static unsigned n[3]; if (n[which]++ < 3) fprintf(stderr, "[GRAB] table %d full (%s): the rest is left out" "\n", which, which ? "32 edges at one moment" : "256 edges along the flight path");
+}
 #include "main_map.h"
 #include "main_tv.h"
 #include "main_blocks.h"
@@ -520,7 +544,13 @@ static const NatEntry kNat[] = { { PGM(0x369118), func_00369118, n_369118, NAT_R
                                   { PGM(0x045F90), func_00045F90, n_045F90, 0 }, { PGM(0x337B48), func_00337B48, n_337B48, 0 }, { PGM(0x221F90), func_00221F90, n_221F90, 0 }, { PGM(0x16A2A8), func_0016A2A8, n_16A2A8, 0 },
                                   { PGM(0x287058), func_00287058, n_287058, 0 }, { PGM(0x098520), func_00098520, n_098520, 0 }, { PGM(0x0B0ED0), func_000B0ED0, n_0B0ED0, 0 }, { PGM(0x20A340), func_0020A340, n_20A340, 0 },
                                   { PGM(0x20AB18), func_0020AB18, n_20AB18, 0 }, { PGM(0x25E190), func_0025E190, n_25E190, 0 }, { PGM(0x0B1608), func_000B1608, n_0B1608, 0 }, { PGM(0x21C6FC), func_0021C6FC, n_21C6FC, NAT_R3 },
-                                  { PGM(0x444738), func_00444738, n_444738, NAT_F1 }, };
+                                  { PGM(0x444738), func_00444738, n_444738, NAT_F1 },
+                                  /* 150: main_r19.h */
+                                  { PGM(0x37A1B0), func_0037A1B0, n_37A1B0, NAT_R3 }, { PGM(0x09CCE8), func_0009CCE8, n_09CCE8, NAT_R3 }, { PGM(0x0EF4A8), func_000EF4A8, n_0EF4A8, 0 }, { PGM(0x0F0990), func_000F0990, n_0F0990, NAT_R3 }, { PGM(0x298A50), func_00298A50, n_298A50, 0 },
+                                  { PGM(0x25B7D8), func_0025B7D8, n_25B7D8, NAT_R3 }, { PGM(0x14BAF8), func_0014BAF8, n_14BAF8, 0 }, { PGM(0x280FB0), func_00280FB0, n_280FB0, 0 }, { PGM(0x243220), func_00243220, n_243220, 0 }, { PGM(0x388738), func_00388738, n_388738, NAT_F1 },
+                                  { PGM(0x444270), func_00444270, n_444270, NAT_F1 }, { PGM(0x448368), func_00448368, n_448368, NAT_R3 }, { PGM(0x4B72B0), func_004B72B0, n_4B72B0, 0 }, { PGM(0x4B6068), func_004B6068, n_4B6068, 0 }, { PGM(0x28B960), func_0028B960, n_28B960, 0 },
+                                  { PGM(0x34CE38), func_0034CE38, n_34CE38, 0 }, { PGM(0x2B9E80), func_002B9E80, n_2B9E80, NAT_R3 }, { PGM(0x32F708), func_0032F708, n_32F708, 0 }, { PGM(0x251490), func_00251490, n_251490, 0 }, { PGM(0x321FA0), func_00321FA0, n_321FA0, 0 },
+                                  { PGM(0x22C1C8), func_0022C1C8, n_22C1C8, 0 }, { PGM(0x36C810), func_0036C810, n_36C810, NAT_R3 }, { PGM(0x362588), func_00362588, n_362588, 0 }, { PGM(0x362820), func_00362820, n_362820, 0 }, { PGM(0x019BB0), func_00019BB0, n_019BB0, 0 }, { PGM(0x289FB8), func_00289FB8, n_289FB8, 0 }, { PGM(0x449FC0), func_00449FC0, n_449FC0, 0 }, };
 const NatEntry* nat_find(uint32_t a) { for (const NatEntry& e : kNat) if (a && e.addr == a) return &e; return nullptr; }
 static int s_nat_ref;   /* the fuzz test runs the originals with this on */
 static int nat_on() { if (__builtin_expect(s_nat_ref, 0)) return 0; static const int env = [] { const char* e = getenv("MAIN_NATIVE"); return e ? atoi(e) : 1; }(); return g_lab_on && g_lab_opt >= 0 ? (g_lab_opt & 4096) != 0 : env; }
@@ -839,6 +869,13 @@ static inline bool r17_old() { return __builtin_expect(g_lab_on && g_lab_opt >= 
 NATV(0029B460, 79)   /* had only ever been called from its neighbour */
 /*V*/ NATV(001D7E50, 125) NATV(00114BC0, 126) NATV(00324160, 127) NATV(000B1470, 128) NATV(000B1730, 129) NATV(000EFDE0, 130) NATV(00362680, 131) NATV(00361A30, 132) NATV(0021A610, 133) NATV(000DB480, 134) NATV(0031F6B8, 135) NATV(0034B660, 136)
 /*V*/ NATV(00045F90, 137) NATV(00337B48, 138) NATV(00221F90, 139) NATV(0016A2A8, 140) NATV(00287058, 141) NATV(00098520, 142) NATV(000B0ED0, 143) NATV(0020A340, 144) NATV(0020AB18, 145) NATV(0025E190, 146) NATV(000B1608, 147) NATV(0021C6FC, 148) NATV(00444738, 149)
+/* the hottest lifted functions of 2026-12-30: main_r19.h; LIVE_AB opt bit 67108864 = off */
+static inline bool r19_old() { return __builtin_expect(g_lab_on && g_lab_opt >= 0 && (g_lab_opt & 67108864), 0); }
+#define NATX(fn, i) void func_##fn##_nat(ppu_context* ctx) { const NatEntry& e = kNat[i]; if (__builtin_expect(g_nat_replay, 0)) { const int r = nat_enter(e.addr, e.orig, e.neu, e.ret, ctx); if (r == 2) return; (r ? e.neu : e.orig)(ctx); return; } \
+    static unsigned n; int on = nat_on(); if (r19_old()) on = 0; if (__builtin_expect(on == 1, 1)) { e.neu(ctx); return; } if (on != 2) { e.orig(ctx); return; } ((++n & 1) ? e.neu : e.orig)(ctx); }
+/*X*/ NATX(0037A1B0, 150) NATX(0009CCE8, 151) NATX(000EF4A8, 152) NATX(000F0990, 153) NATX(00298A50, 154) NATX(0025B7D8, 155) NATX(0014BAF8, 156) NATX(00280FB0, 157) NATX(00243220, 158)
+/*X*/ NATX(00388738, 159) NATX(00444270, 160) NATX(00448368, 161) NATX(004B72B0, 162) NATX(004B6068, 163) NATX(0028B960, 164) NATX(0034CE38, 165) NATX(002B9E80, 166) NATX(0032F708, 167)
+/*X*/ NATX(00251490, 168) NATX(00321FA0, 169) NATX(0022C1C8, 170) NATX(0036C810, 171) NATX(00362588, 172) NATX(00362820, 173) NATX(00019BB0, 174) NATX(00289FB8, 175) NATX(00449FC0, 176)
 /* The game's own table of addresses names the originals, so a rewrite that is reached through a pointer has to be put in there: until 2026-12-27 some finished ones never ran. */
 #define NATP(fn) static void func_##fn##_ptr(ppu_context* ctx) { if (world_old()) func_##fn(ctx); else func_##fn##_nat(ctx); }
 NATP(00222D30) NATP(0022D2D0) NATP(002223C8) NATP(0021FB90) NATP(0041AA70) NATP(00355B10) NATP(002601F8)
@@ -847,6 +884,7 @@ extern "C" void world_init(void)
     static const struct { uint32_t a; void (*f)(ppu_context*); } t[] = { { PGM(0x222D30), func_00222D30_ptr }, { PGM(0x22D2D0), func_0022D2D0_ptr }, { PGM(0x2223C8), func_002223C8_ptr }, { PGM(0x21FB90), func_0021FB90_ptr }, { PGM(0x41AA70), func_0041AA70_ptr }, { PGM(0x355B10), func_00355B10_ptr }, { PGM(0x2601F8), func_002601F8_ptr },
         { PGM(0x2065C0), func_002065C0_nat }, { PGM(0x208300), func_00208300_nat }, { PGM(0x2061E0), func_002061E0_nat }, { PGM(0x11F230), func_0011F230_nat }, { PGM(0x024A10), func_00024A10_nat }, { PGM(0x3243F8), func_003243F8_nat }, { PGM(0x1DB8B8), func_001DB8B8_nat }, { PGM(0x2B4088), func_002B4088_nat },
         /*R17*/ { PGM(0x1D7E50), func_001D7E50_nat }, { PGM(0x114BC0), func_00114BC0_nat }, { PGM(0x324160), func_00324160_nat }, { PGM(0x0B1470), func_000B1470_nat }, { PGM(0x0B1730), func_000B1730_nat }, { PGM(0x0EFDE0), func_000EFDE0_nat }, { PGM(0x362680), func_00362680_nat }, { PGM(0x361A30), func_00361A30_nat }, { PGM(0x21A610), func_0021A610_nat }, { PGM(0x0DB480), func_000DB480_nat }, { PGM(0x31F6B8), func_0031F6B8_nat }, { PGM(0x34B660), func_0034B660_nat },
+        /*R19*/ { PGM(0x37A1B0), func_0037A1B0_nat }, { PGM(0x09CCE8), func_0009CCE8_nat }, { PGM(0x0EF4A8), func_000EF4A8_nat }, { PGM(0x0F0990), func_000F0990_nat }, { PGM(0x298A50), func_00298A50_nat }, { PGM(0x25B7D8), func_0025B7D8_nat }, { PGM(0x14BAF8), func_0014BAF8_nat }, { PGM(0x280FB0), func_00280FB0_nat }, { PGM(0x243220), func_00243220_nat }, { PGM(0x388738), func_00388738_nat }, { PGM(0x444270), func_00444270_nat }, { PGM(0x448368), func_00448368_nat }, { PGM(0x4B72B0), func_004B72B0_nat }, { PGM(0x4B6068), func_004B6068_nat }, { PGM(0x28B960), func_0028B960_nat }, { PGM(0x34CE38), func_0034CE38_nat }, { PGM(0x2B9E80), func_002B9E80_nat }, { PGM(0x32F708), func_0032F708_nat }, { PGM(0x251490), func_00251490_nat }, { PGM(0x321FA0), func_00321FA0_nat }, { PGM(0x449FC0), func_00449FC0_nat }, { PGM(0x22C1C8), func_0022C1C8_nat }, { PGM(0x36C810), func_0036C810_nat }, { PGM(0x362588), func_00362588_nat }, { PGM(0x362820), func_00362820_nat }, { PGM(0x019BB0), func_00019BB0_nat }, { PGM(0x289FB8), func_00289FB8_nat },
         /*R17b*/ { PGM(0x045F90), func_00045F90_nat }, { PGM(0x337B48), func_00337B48_nat }, { PGM(0x221F90), func_00221F90_nat }, { PGM(0x16A2A8), func_0016A2A8_nat }, { PGM(0x287058), func_00287058_nat }, { PGM(0x098520), func_00098520_nat }, { PGM(0x0B0ED0), func_000B0ED0_nat }, { PGM(0x20A340), func_0020A340_nat }, { PGM(0x20AB18), func_0020AB18_nat }, { PGM(0x25E190), func_0025E190_nat }, { PGM(0x0B1608), func_000B1608_nat }, { PGM(0x21C6FC), func_0021C6FC_nat }, { PGM(0x444738), func_00444738_nat } };
     if (const char* e = getenv("WORLD_PTR")) if (*e == '0') return;
     for (const auto& x : t) ppu_register_function(x.a, x.f);

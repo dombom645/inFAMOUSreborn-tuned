@@ -134,7 +134,7 @@ static void n_35EE70(ppu_context* c)
     const uint32_t W = (uint32_t)c->gpr[3], A = (uint32_t)c->gpr[4], B = (uint32_t)c->gpr[5], S = (uint32_t)c->gpr[6], R = (uint32_t)c->gpr[7], env = rd32((uint32_t)c->gpr[2] - 0x7AEC), had = rd32(R), H = rd32(env - 0x8000); JFrame f(c, 0x260); const uint32_t s = f.b;
     auto set = [&](uint64_t a3, uint64_t a4, uint64_t a5 = 0, uint64_t a6 = 0, uint64_t a7 = 0, uint64_t a8 = 0, uint64_t a9 = 0) { c->gpr[3] = a3; c->gpr[4] = a4; c->gpr[5] = a5; c->gpr[6] = a6; c->gpr[7] = a7; c->gpr[8] = a8; c->gpr[9] = a9; };
     auto call = [&](void (*fn)(ppu_context*)) { fn(c); drain(c); return (uint32_t)c->gpr[3]; };
-    c->gpr[3] = H; call(func_00362588); uint32_t buf[2], cnt[2]; for (uint32_t& b : buf) { set(0x3800, H); b = call(func_00362530); }
+    c->gpr[3] = H; call(func_00362588_nat); uint32_t buf[2], cnt[2]; for (uint32_t& b : buf) { set(0x3800, H); b = call(func_00362530); }
     set(W, B, A, S, 0x80, buf[0]); cnt[0] = call(n_35E5D8); set(W, A, B, S, 0x80, buf[1]); cnt[1] = call(n_35B480);
     if (cnt[0] | cnt[1]) {
         for (int k = 0; k < 2; k++) for (uint32_t i = 0; i < cnt[k]; i++) { vm_write32(buf[k] + i * 0x70 + 0x5C, 0); vm_write32(buf[k] + i * 0x70 + 0x60, 0); }   /* only those in use */
@@ -153,5 +153,5 @@ static void n_35EE70(ppu_context* c)
         }
         for (uint32_t t : { 0xC8u, 0xC0u }) { c->gpr[3] = s + t; call(func_004D1510); } for (uint32_t t : { 0x13Cu, 0x12Cu }) { c->gpr[3] = s + t; call(func_004D1610); } for (uint32_t t : { 0x11Cu, 0x10Cu, 0x15Cu, 0x14Cu }) { c->gpr[3] = s + t; call(func_004D12F8); }
     }
-    c->gpr[3] = H; call(func_00362820);
+    c->gpr[3] = H; call(func_00362820_nat);
 }

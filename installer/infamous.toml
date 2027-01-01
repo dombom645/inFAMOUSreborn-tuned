@@ -19,7 +19,9 @@
 
 [game]
 title = "inFamous"
-title_ids = ["BCES00220"]
+# The Polish (BCES00591) and Russian (BCES00609) discs hold the same program: the checksum below decides, not the number.
+# BCES00609 was installed from a real disc (whompay/inFAMOUSreborn, pull request 115), BCES00591 not yet.
+title_ids = ["BCES00220", "BCES00591", "BCES00609"]
 # sha256 of the decrypted PS3_GAME/USRDIR/EBOOT.elf the port was built from (European disc).
 eboot_sha256 = ["095d851432f3b55179cd725b46838ffedb3e5eb9f73889e52b6f11f3d3f494fd"]
 # The port's tools (and run.cmd) look for the game at ../<this name>. The installer links the
@@ -338,7 +340,7 @@ configure = ["{cmake}", "-S", "{port}", "-B", "{port}/build-install", "-G", "Nin
              "-DPORT_PPU_MEMLEAN=ALL",
              # PGO profile written by LLVM 19 (Visual Studio 2022's clang-cl). CMakeLists.txt probes the
              # compiler with it at configure time and builds without PGO if it cannot read the profile.
-             "-DPORT_PGO=USE", "-DPORT_PGO_PROFILE={installer}/pgo/performance-r20.profdata",
+             "-DPORT_PGO=USE", "-DPORT_PGO_PROFILE={installer}/pgo/performance-r21.profdata",
              "-DPORT_PGO_BASENAMES=ON",
              "-DPORT_LTO=ON", "-DPORT_SPU_MERGE=ON",
              "-DPORT_PPU_VR=ALL", "-DPORT_PPU_MEMLEAN_LIST={port}/tools/v300_mem_all.txt",
@@ -424,7 +426,7 @@ exclude = [
   "installer/launcher-preview.png",
 ]
 keep = [
-  "installer/pgo/performance-r20.profdata",
+  "installer/pgo/performance-r21.profdata",
   # Published for self-update: mapped to installer/infamous-installer.exe and inFamous.exe.
   "installer/bin/infamous-installer.exe", "installer/bin/infamous-launch.exe",
   # only the build files the tree needs ("**/CMakeLists.txt" also pulled in excluded folders that have one)

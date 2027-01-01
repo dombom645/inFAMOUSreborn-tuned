@@ -29,6 +29,7 @@ typedef struct __attribute__((aligned(32))) {
     float v[CULL_VERTS][4];          /* screen x, y; mask: in front of the near plane; mask: behind the far plane */
     uint32_t k[CULL_VERTS];          /* the new index of a vertex that is used */
     uint8_t used[CULL_VERTS] __attribute__((aligned(32)));
+    uint64_t kept[16384 + 8];        /* the visible triangles before they go back */
 } cull_work;
 static SPU_THREAD_LOCAL cull_work* s_cull;
 
@@ -47,7 +48,7 @@ D4_INL __m256 cull_dot(const cull_row* r, __m256 x, __m256 y, __m256 z)
 }
 
 /* model space -> screen, 8 at a time (n is a multiple of 4; the table has room for the last half) */
-static void cull_screen(const uint8_t* ls, uint32_t view, uint32_t model, const uint8_t* pos, uint32_t n, float (*out)[4])
+static int cull_screen(const uint8_t* ls, uint32_t view, uint32_t model, const uint8_t* pos, uint32_t n, float (*out)[4])   /* 1: some vertex lies before the near or behind the far plane */
 {
     cull_mat m;
     if ((int32_t)model > 0) {
@@ -65,6 +66,7 @@ static void cull_screen(const uint8_t* ls, uint32_t view, uint32_t model, const 
     const float sy = d4_add(0.0f, d4_rf(vw + 88)), oy = d4_add(half, d4_rf(vw + 92));
     const cull_row X = cull_row_of(cull_comb(pw, ox, px, sx)), Y = cull_row_of(cull_comb(pw, oy, py, sy)), Z = cull_row_of(pz), W = cull_row_of(pw);
     const __m256 sign = _mm256_castsi256_ps(H8_I(0x80000000u)), grid = H8_S(0.015625f);
+    int any = 0;
     for (uint32_t i = 0; i < n; i += 8) {
         const uint8_t* p = pos + i * 16;
         const __m256i a = h8_rq2(p, p + 64), b = h8_rq2(p + 16, p + 80), c = h8_rq2(p + 32, p + 96), d = h8_rq2(p + 48, p + 112);
@@ -76,18 +78,24 @@ static void cull_screen(const uint8_t* ls, uint32_t view, uint32_t model, const 
         const __m256 cz = cull_dot(&Z, x, y, z);
         __m256 o0 = _mm256_fmsub_ps(iw, cull_dot(&X, x, y, z), grid), o1 = _mm256_fmsub_ps(cull_dot(&Y, x, y, z), iw, grid);
         __m256 o2 = _mm256_cmp_ps(_mm256_or_ps(w, sign), cz, _CMP_GT_OQ), o3 = _mm256_cmp_ps(cz, aw, _CMP_GT_OQ);
+        any |= _mm256_movemask_ps(_mm256_or_ps(o2, o3));
         h8_transpose(&o0, &o1, &o2, &o3);
         _mm_store_ps(out[i], _mm256_castps256_ps128(o0));     _mm_store_ps(out[i + 4], _mm256_extractf128_ps(o0, 1));
         _mm_store_ps(out[i + 1], _mm256_castps256_ps128(o1)); _mm_store_ps(out[i + 5], _mm256_extractf128_ps(o1, 1));
         _mm_store_ps(out[i + 2], _mm256_castps256_ps128(o2)); _mm_store_ps(out[i + 6], _mm256_extractf128_ps(o2, 1));
         _mm_store_ps(out[i + 3], _mm256_castps256_ps128(o3)); _mm_store_ps(out[i + 7], _mm256_extractf128_ps(o3, 1));
     }
+    return any;
 }
 
 /* corner c of 8 triangles as columns x, y, near mask, far mask */
-D4_INL void cull_corner(float (*v)[4], const uint16_t* t, __m256* x, __m256* y, __m256* nr, __m256* fr)
+D4_INL void cull_corner(float (*v)[4], const uint16_t* t, __m256* x, __m256* y, __m256* nr, __m256* fr, const int clip)
 {
-#define CULL_2(i) _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_load_ps(v[t[(i) * 4]])), _mm_load_ps(v[t[(i) * 4 + 16]]), 1)
+#define CULL_2(i) _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_load_ps((const float*)v + t[(i) * 4] * 2u)), _mm_load_ps((const float*)v + t[(i) * 4 + 16] * 2u), 1)   /* t: number * 2 */
+    if (!clip) {
+        const __m256 a = _mm256_unpacklo_ps(CULL_2(0), CULL_2(1)), b = _mm256_unpacklo_ps(CULL_2(2), CULL_2(3));
+        *x = _mm256_shuffle_ps(a, b, 0x44); *y = _mm256_shuffle_ps(a, b, 0xEE); *nr = *fr = _mm256_setzero_ps(); return;
+    }
     *x = CULL_2(0); *y = CULL_2(1); *nr = CULL_2(2); *fr = CULL_2(3);
 #undef CULL_2
     h8_transpose(x, y, nr, fr);
@@ -95,8 +103,15 @@ D4_INL void cull_corner(float (*v)[4], const uint16_t* t, __m256* x, __m256* y, 
 #define CULL_MIN(a, b) _mm256_min_ps(a, b)
 #define CULL_MAX(a, b) _mm256_max_ps(a, b)
 
-/* packs the visible triangles to the front; returns how many */
-static uint32_t cull_triangles(uint8_t* tri, uint32_t n, const uint8_t* view, int both, float (*v)[4])
+/* the set bits' 8-byte places to the front */
+#define P_(m, a, b, c, d) { a * 2, a * 2 + 1, b * 2, b * 2 + 1, c * 2, c * 2 + 1, d * 2, d * 2 + 1 }
+static const int32_t s_cull_pack[16][8] __attribute__((aligned(32))) = {
+    P_(0, 0, 0, 0, 0), P_(1, 0, 0, 0, 0), P_(2, 1, 0, 0, 0), P_(3, 0, 1, 0, 0), P_(4, 2, 0, 0, 0), P_(5, 0, 2, 0, 0), P_(6, 1, 2, 0, 0), P_(7, 0, 1, 2, 0),
+    P_(8, 3, 0, 0, 0), P_(9, 0, 3, 0, 0), P_(10, 1, 3, 0, 0), P_(11, 0, 1, 3, 0), P_(12, 2, 3, 0, 0), P_(13, 0, 2, 3, 0), P_(14, 1, 2, 3, 0), P_(15, 0, 1, 2, 3) };
+#undef P_
+/* packs the visible triangles to the front; returns how many. clip 0 (relay 20): no vertex lies outside the near and far plane, as with almost
+ * every mesh. The whole groups of eight are packed into `kept` without a branch and copied back before the last group */
+D4_INL uint32_t cull_triangles_(uint8_t* tri, uint32_t n, const uint8_t* view, int both, float (*v)[4], uint64_t* kept, const int clip)
 {
     const __m256 W = H8_S(d4_sub(d4_flt((int)d4_r16(view + 10)), d4_flt((int)d4_r16(view + 8))));
     const __m256 H = H8_S(d4_sub(d4_flt((int)d4_r16(view + 14)), d4_flt((int)d4_r16(view + 12))));
@@ -104,16 +119,16 @@ static uint32_t cull_triangles(uint8_t* tri, uint32_t n, const uint8_t* view, in
     const __m256i centre = H8_I(view[0] ? -1 : -2);
     const __m256 sign = _mm256_castsi256_ps(H8_I(0x80000000u)), tiny = _mm256_castsi256_ps(H8_I(0x28800000)), eps = H8_S(d4_f(0x34000000u)), pad = H8_S(0.03125f);
     const uint32_t end = (n + 3) & ~3u;
-    uint32_t at = 0; uint64_t lo = 0;
+    uint32_t at = 0, all = 0; uint64_t lo = 0;
     for (uint32_t i = 0; i < end; i += 8) {
         const __m256i q0 = _mm256_loadu_si256((const __m256i*)(tri + i * 8)), q1 = _mm256_loadu_si256((const __m256i*)(tri + i * 8 + 32));
-        const __m256i sw = _mm256_set1_epi16(0x0FFF);
-        uint16_t t[32] __attribute__((aligned(32))); uint64_t raw[8] __attribute__((aligned(32)));
-        _mm256_store_si256((__m256i*)raw, q0); _mm256_store_si256((__m256i*)(raw + 4), q1);
-        _mm256_store_si256((__m256i*)t, _mm256_and_si256(_mm256_or_si256(_mm256_slli_epi16(q0, 8), _mm256_srli_epi16(q0, 8)), sw));
-        _mm256_store_si256((__m256i*)(t + 16), _mm256_and_si256(_mm256_or_si256(_mm256_slli_epi16(q1, 8), _mm256_srli_epi16(q1, 8)), sw));
+        const __m256i sw = _mm256_set1_epi16(0x1FFE);
+        uint16_t t[32] __attribute__((aligned(32)));
+        _mm256_store_si256((__m256i*)t, _mm256_and_si256(_mm256_or_si256(_mm256_slli_epi16(q0, 9), _mm256_srli_epi16(q0, 7)), sw));
+        _mm256_store_si256((__m256i*)(t + 16), _mm256_and_si256(_mm256_or_si256(_mm256_slli_epi16(q1, 9), _mm256_srli_epi16(q1, 7)), sw));
+        __asm__("" : "+m"(t));   /* read the numbers from memory: clang took them out of the vectors one by one, 24 slow extractions */
         __m256 x0, y0, n0, f0, x1, y1, n1, f1, x2, y2, n2, f2;
-        cull_corner(v, t, &x0, &y0, &n0, &f0); cull_corner(v, t + 1, &x1, &y1, &n1, &f1); cull_corner(v, t + 2, &x2, &y2, &n2, &f2);
+        cull_corner(v, t, &x0, &y0, &n0, &f0, clip); cull_corner(v, t + 1, &x1, &y1, &n1, &f1, clip); cull_corner(v, t + 2, &x2, &y2, &n2, &f2, clip);
         /* twice the area, pushed up by the rounding error it may carry: exactly that error = no area */
         const __m256 ay = _mm256_sub_ps(y2, y0), by = _mm256_sub_ps(y1, y0), ax = _mm256_sub_ps(x2, x0), bx = _mm256_sub_ps(x1, x0);
         const __m256 size = _mm256_add_ps(_mm256_add_ps(_mm256_andnot_ps(sign, ay), _mm256_andnot_ps(sign, by)), _mm256_add_ps(_mm256_andnot_ps(sign, ax), _mm256_andnot_ps(sign, bx)));
@@ -126,23 +141,31 @@ static uint32_t cull_triangles(uint8_t* tri, uint32_t n, const uint8_t* view, in
         const __m256i hx = _mm256_sub_epi32(h8_int(_mm256_add_ps(nx, nx)), _mm256_and_si256(h8_int(_mm256_add_ps(mx, mx)), centre));
         const __m256i hy = _mm256_sub_epi32(h8_int(_mm256_add_ps(ny, ny)), _mm256_and_si256(h8_int(_mm256_add_ps(my, my)), centre));
         const __m256 hit = _mm256_castsi256_ps(_mm256_and_si256(hx, hy));
-        /* a triangle through the near plane has no usable facing */
-        const __m256 allnear = _mm256_and_ps(_mm256_and_ps(n0, n1), n2), anynear = _mm256_or_ps(_mm256_or_ps(n0, n1), n2);
-        const __m256 back = _mm256_and_ps(_mm256_andnot_ps(_mm256_andnot_ps(allnear, anynear), _mm256_xor_ps(area, flip)), facing);
-        __m256 out = _mm256_or_ps(_mm256_or_ps(flat, _mm256_xor_ps(hit, sign)), _mm256_or_ps(back, allnear));
-        out = _mm256_or_ps(out, _mm256_or_ps(_mm256_and_ps(_mm256_and_ps(f0, f1), f2), _mm256_or_ps(mx, my)));
+        __m256 out;
+        if (clip) {
+            /* a triangle through the near plane has no usable facing */
+            const __m256 allnear = _mm256_and_ps(_mm256_and_ps(n0, n1), n2), anynear = _mm256_or_ps(_mm256_or_ps(n0, n1), n2);
+            const __m256 back = _mm256_and_ps(_mm256_andnot_ps(_mm256_andnot_ps(allnear, anynear), _mm256_xor_ps(area, flip)), facing);
+            out = _mm256_or_ps(_mm256_or_ps(flat, _mm256_xor_ps(hit, sign)), _mm256_or_ps(back, allnear));
+            out = _mm256_or_ps(out, _mm256_and_ps(_mm256_and_ps(f0, f1), f2));
+        } else out = _mm256_or_ps(_mm256_or_ps(flat, _mm256_xor_ps(hit, sign)), _mm256_and_ps(_mm256_xor_ps(area, flip), facing));
+        out = _mm256_or_ps(out, _mm256_or_ps(mx, my));
         out = _mm256_or_ps(out, _mm256_or_ps(_mm256_cmp_ps(nx, W, _CMP_GT_OQ), _mm256_cmp_ps(ny, H, _CMP_GT_OQ)));
         uint32_t vis = ~(uint32_t)_mm256_movemask_ps(out) & 0xFF;
         if (n - i < 8) vis &= (1u << (n - i)) - 1;
         if (i + 8 < end) {
-            const uint32_t all = vis;
-            for (; vis; vis &= vis - 1) { memcpy(tri + at * 8, raw + __builtin_ctz(vis), 8); at++; }
-            /* `lo` as the loop below would leave it */
-            if (at & 1) memcpy(&lo, tri + at * 8 - 8, 8);
-            else if (!(all >> 7)) lo = raw[7];
-            else memcpy(&lo, tri + at * 8 - 16, 8);
+            all = vis;
+            _mm256_storeu_si256((__m256i*)(kept + at), _mm256_permutevar8x32_epi32(q0, _mm256_load_si256((const __m256i*)s_cull_pack[vis & 15]))); at += (uint32_t)__builtin_popcount(vis & 15);
+            _mm256_storeu_si256((__m256i*)(kept + at), _mm256_permutevar8x32_epi32(q1, _mm256_load_si256((const __m256i*)s_cull_pack[vis >> 4]))); at += (uint32_t)__builtin_popcount(vis >> 4);
             continue;
         }
+        if (i) {   /* back in place, and `lo` as the loop below would have left it */
+            lo = at & 1 ? kept[at - 1] : all >> 7 ? kept[at - 2] : 0;
+            if (!(at & 1) && !(all >> 7)) memcpy(&lo, tri + i * 8 - 8, 8);
+            memcpy(tri, kept, at * 8);
+        }
+        uint64_t raw[8] __attribute__((aligned(32)));
+        _mm256_store_si256((__m256i*)raw, q0); _mm256_store_si256((__m256i*)(raw + 4), q1);
         const uint32_t m = end - i < 8 ? end - i : 8;
         for (uint32_t j = 0; j < m; j++) {   /* 16-byte stores: the other half repeats the triangle stored before */
             uint8_t* q = tri + (at >> 1) * 16; const uint64_t T = raw[j];
@@ -154,6 +177,8 @@ static uint32_t cull_triangles(uint8_t* tri, uint32_t n, const uint8_t* view, in
     }
     return at;
 }
+static __attribute__((noinline)) uint32_t cull_triangles(uint8_t* tri, uint32_t n, const uint8_t* view, int both, float (*v)[4], uint64_t* kept) { return cull_triangles_(tri, n, view, both, v, kept, 0); }
+static __attribute__((noinline)) uint32_t cull_triangles_clip(uint8_t* tri, uint32_t n, const uint8_t* view, int both, float (*v)[4], uint64_t* kept) { return cull_triangles_(tri, n, view, both, v, kept, 1); }
 
 /* k[v ^ 3] = vertex v is used: read from the top, that is the order of the list (groups of four from the last to the first) */
 D4_INL void cull_mark(uint8_t* ls, uint8_t* k, const uint8_t* t, uint32_t rn, uint32_t slots)
@@ -240,9 +265,9 @@ static void nat_hand_2e6a_cull(spu_context* ctx)
     const uint32_t rn = (verts + 3) & ~3u;
     static int s_keep = -1; if (__builtin_expect(s_keep < 0, 0)) s_keep = cull_keep_ask();
     if (!s_keep) { s_spu_nat_skip = slots; s_spu_nat_skipn = rn * 16; }
-    cull_screen(ls, view, R(6), ls + pos, rn, s_cull->v);
+    const int clip = cull_screen(ls, view, R(6), ls + pos, rn, s_cull->v);
     { const u128 link = ctx->gpr[0]; for (int i = 0; i < 4; i++) { const uint32_t b = __builtin_bswap32(link._u32[i]); memcpy(ls + ((R(1) + 16) & SPU_LS_MASK & ~15u) + i * 4, &b, 4); } }
-    const uint32_t kept = cull_triangles(ls + tri, n, ls + view, (int32_t)R(7) > 0 && (int8_t)ls[both] > 0, s_cull->v);
+    const uint32_t kept = (clip ? cull_triangles_clip : cull_triangles)(ls + tri, n, ls + view, (int32_t)R(7) > 0 && (int8_t)ls[both] > 0, s_cull->v, s_cull->kept);
     const uint32_t k = __builtin_bswap32(kept); memcpy(ls + cnt + 8, &k, 4);
     if (!kept || (int32_t)R(9) <= 0) {
         if (s_keep) for (uint32_t i = 0; i < rn; i++) d4_wq(ls + slots + i * 16, _mm_load_si128((const __m128i*)s_cull->v[i]));
