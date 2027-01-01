@@ -40,6 +40,8 @@ Fixed since test version 5.5:
 - After a change of the resolution the frame rate was low for several seconds.
 - **Watch Movies** was missing from the pause menu when that menu had more than 7 entries.
 - Cole flying through the air at an extreme speed could crash the game.
+- In heavy fights the game could crash when it read old drawing commands, or leave out part of a picture when one of its jobs
+  was late. [AletheiaXeno](https://github.com/AletheiaXeno) found the cause.
 
 **Speed**
 - **Much higher frame rates.** On the test PC (8-core CPU, RTX 4060 Ti, 1080p) the busy plaza at the start went from 38.5 fps
@@ -303,6 +305,7 @@ have not been tested. Please report problems.
 
   Drakfix also found that the graphics code reserved far more room than it used at long draw distances, and that the game runs out
   of room for its drawing commands there.
+- [AletheiaXeno](https://github.com/AletheiaXeno), who found the cause of a crash in heavy fights.
 
 ## Credits
 

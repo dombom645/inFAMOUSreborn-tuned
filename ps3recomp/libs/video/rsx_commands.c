@@ -1341,20 +1341,37 @@ void rsx_pd_expand(rsx_state* st, const unsigned char* p, u32 n)
     rsx_process_method(st, 0x181C, ix); rsx_process_method(st, 0x1820, ixd);
     rsx_pd_count_old(n);
 }
+/* Lists and hints on the word-by-word path. Each is exactly one packet, so the reader of the packet says where one begins (rsx_sd_packet, its
+ * length); only its first word can make it a list, and the length must fit. The game sends 0x100 too: it skips the room an SPU job fills in
+ * later (main_draw.h, dr_hole), and in there stand words of earlier frames, old lists or halves of them. Those were taken for lists before. */
+typedef struct { u32 len, at; unsigned char b[4 * (SD_HEAD_WORDS + SD_LIST_MAX)]; } SdPacket;
+static __thread SdPacket s_sd_pkt;
+void rsx_sd_packet(u32 words) { s_sd_pkt.len = words <= SD_HEAD_WORDS + SD_LIST_MAX ? words : 0; s_sd_pkt.at = 0; }
+static __attribute__((noinline)) void sd_bad(u32 w, u32 len)
+{
+    static volatile long n; const long k = __sync_add_and_fetch(&n, 1);
+    if (k <= 8 || !(k & (k - 1))) fprintf(stderr, "[LISTS] left out a list that cannot be one: %08X, %u words (%ld so far)%c", w, len, k, 10);
+}
 /* one word sent to method 0x100: 1 = part of a list or a hint */
 int rsx_sd_word(rsx_state* st, u32 d)
 {
-    static __thread unsigned char b[4 * (SD_HEAD_WORDS + SD_LIST_MAX)]; static __thread u32 at, want, list;
-    if (!want) {
-        list = 0;
-        if (d == SD_HINT) want = SD_HINT_WORDS; else if (d == PD_HINT) want = PD_HINT_WORDS;
-        else if ((d & 0xFFFF0000u) == PD_LIST && (d & 0xFFFFu) - 1u < PD_LIST_MAX) { want = PD_HEAD_MIN; list = 1; }
-        else if ((d & 0xFFFF0000u) == SD_LIST && (d & 0xFFFFu) - 1u < SD_LIST_MAX) want = SD_HEAD_WORDS + (d & 0xFFFFu);
-        else return 0;
-        at = 0;
+    SdPacket* const k = &s_sd_pkt; unsigned char* const b = k->b;
+    if (!k->len) return 0;
+    if (!k->at) {
+        const u32 kind = d & 0xFFFF0000u, n = d & 0xFFFFu; int ok;
+        if (d == SD_HINT) ok = k->len == SD_HINT_WORDS; else if (d == PD_HINT) ok = k->len == PD_HINT_WORDS;
+        else if (kind == SD_LIST) ok = n - 1u < SD_LIST_MAX && k->len == SD_HEAD_WORDS + n;
+        else if (kind == PD_LIST) ok = n - 1u < PD_LIST_MAX && k->len > PD_HEAD_MIN;
+        else { k->len = 0; return 0; }
+        if (!ok) { sd_bad(d, k->len); k->len = 0; return 0; }
     }
-    b[4 * at] = (unsigned char)(d >> 24); b[4 * at + 1] = (unsigned char)(d >> 16); b[4 * at + 2] = (unsigned char)(d >> 8); b[4 * at + 3] = (unsigned char)d;
-    if (++at == want && list == 1) { PdHead h; pd_head(&h, b + 4); want = h.words + h.item * (b[2] << 8 | b[3]); list = 2; }   /* the head says how long it is */
-    if (at == want) { const u32 n = want; want = 0; if (b[0] == 0x5D && b[1] == 0x0D) rsx_pd_expand(st, b + 4, b[2] << 8 | b[3]); else if (n > SD_HEAD_WORDS) rsx_sd_expand(st, b + 4, n - SD_HEAD_WORDS); }
+    { const u32 x = __builtin_bswap32(d); memcpy(b + 4 * k->at, &x, 4); }
+    if (++k->at < k->len) return 1;
+    const u32 len = k->len, n = (u32)b[2] << 8 | b[3]; k->len = 0;
+    if (b[1] == 0x0A) rsx_sd_expand(st, b + 4, n);
+    else if (b[1] == 0x0D) {
+        PdHead h; pd_head(&h, b + 4);
+        if (h.words + h.item * n == len && pd_head_ok(b + 4)) rsx_pd_expand(st, b + 4, n); else sd_bad(PD_LIST | n, len);
+    }
     return 1;
 }

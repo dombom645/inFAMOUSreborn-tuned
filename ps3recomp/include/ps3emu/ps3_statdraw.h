@@ -160,6 +160,21 @@ static inline void pd_head(PdHead* h, const uint8_t* p)
     if (f & PDF_EYE2) { h->eye2 = q; q += 16; }
     h->items = q;
 }
+/* Can the draw job have written this head (p: behind the first word)? Every register block it names exists and has the part of the head it is
+ * computed from, an item of one word has only the blocks that need no more. The room in the flags (PD_ROOM_SH) may say anything. */
+static inline int pd_head_ok(const uint8_t* p)
+{
+    const uint32_t f = (uint32_t)p[PDH_FLAGS] << 8 | p[PDH_FLAGS + 1];
+    uint32_t need = 0;
+    if (p[PDH_Q] > 6) return 0;
+    for (uint32_t i = 0; i < PDR_N; i++) {
+        const uint32_t r = (uint32_t)p[PDH_REG + 2 * i] << 8 | p[PDH_REG + 2 * i + 1];
+        if (r == 0xFFFFu) continue;
+        if (r + k_pd_rows[i] > 512u || (i >= PDR_SET && (f & PDF_ONE))) return 0;
+        need |= i == PDR_MVP ? PDF_PROJ : i == PDR_LIGHT ? PDF_LIGHT : i == PDR_EYE ? PDF_EYE2 : 0;
+    }
+    return !(need & ~f);
+}
 typedef struct { volatile uint32_t key, idx; uint32_t tri, sig; uint16_t asked; uint8_t kills, pad; } PdSlot;
 typedef struct {
     __attribute__((aligned(64))) float m[16];   /* as SdEnt */

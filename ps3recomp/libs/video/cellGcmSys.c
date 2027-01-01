@@ -2228,6 +2228,7 @@ static void cp_decode(rsx_state* st, u32 tgt, int on_walker)
         }
         const int dco = (type == 2 && method == 0x1824u && count > 1 && gcm_dcoal_active() &&
                          st->primitive_type == RSX_PRIMITIVE_TRIANGLES);
+        if (method == 0x0100u) { extern void rsx_sd_packet(u32); rsx_sd_packet(type == 2 ? count : 0u); }
         for (u32 i = 0; i < count; i++) {
             const u32 m = type == 0 ? method + 4u * i : method;
             const u32 d = CPARG(i);
@@ -2615,6 +2616,29 @@ static void cp_too_far(const rsx_state* wst, CpThr* T)
     memcpy(T->W->st, wst, sizeof(rsx_state)); cp_all_dirty(T->W->st);
     T->pos = s_cp_lend; T->ppos = s_cp_pend; s_cpst_tresync++;
 }
+/* A jump to itself inside a chunk stands where an SPU job has still to write its commands (main_draw.h, dr_hole). The RSX stays there until the
+ * job is done. We went word by word instead, met the same jump and skipped the rest of the frame (jump-park). So: wait here, in all at most
+ * CHUNK_WAIT ms per chunk (50; 0 = as before), then look at the chunk again. */
+static int wf_late(u32 tgt, u32 put, u32* nw, u32* nd)
+{
+    extern uint8_t* vm_base; extern void rsx_ww_bump(void);
+    static int ms = -1; static unsigned long n, lost; static double sum, most; static long long fq;
+    if (ms < 0) { const char* e = getenv("CHUNK_WAIT"); LARGE_INTEGER f; QueryPerformanceFrequency(&f); fq = f.QuadPart; ms = e && *e ? atoi(e) : 50; }
+    if (ms <= 0) return CPF_PARK;
+    const long long t0 = cp_qpc(), end = t0 + fq * ms / 1000; int why = CPF_PARK;
+    while (why == CPF_PARK && s_wf_park != 0xFFFFFFFFu && cp_qpc() < end) {
+        const u32 ea = gcm_io2ea(s_wf_park); if (!ea) break;
+        const volatile u32* const p = (const volatile u32*)(vm_base + ea); const u32 self = ps3_bswap32(0x20000000u | s_wf_park); int it = 0;
+        while (*p == self && cp_qpc() < end) { if (++it < 200) YieldProcessor(); else SwitchToThread(); }
+        if (*p == self) break;
+        const long long t = cp_qpc() + fq / 200000; while (cp_qpc() < t) YieldProcessor();   /* 5 us for the other words of the same 128 bytes */
+        why = wf_take(tgt, put, nw, nd);
+    }
+    rsx_ww_bump();                                   /* what the job wrote is newer than the last look at written memory */
+    const double d = (double)(cp_qpc() - t0) * 1e3 / (double)fq; n++; sum += d; if (d > most) most = d; if (why == CPF_PARK) lost++;
+    if (n <= 4 || !(n & (n - 1)) || (why == CPF_PARK && lost <= 8)) fprintf(stderr, "[CHUNK_WAIT] %lu times waited for a late SPU job, %.2f ms on average, %.2f at most, %lu not done in time%c", n, sum / (double)n, most, lost, 10);
+    return why;
+}
 /* the whole chunk path by hand (gcm_walkfast.h): one pass, then to the least busy helper. -1 = no room: decode it here */
 static int wf_chunk(rsx_state* wst, u32 tgt, u32 put)
 {
@@ -2622,8 +2646,11 @@ static int wf_chunk(rsx_state* wst, u32 tgt, u32 put)
     if (wst->in_begin_end) { s_cpst_fb[CPF_OPEN]++; return 0; }
     cp_close(wst);                                   /* outside segment */
     wf_fuzz(wst, tgt, put);
-    const int why = wf_take(tgt, put, &nw, &nd);
+    int why = wf_take(tgt, put, &nw, &nd);
+    if (__builtin_expect(why == CPF_PARK, 0) && s_wf_park != 0xFFFFFFFFu) why = wf_late(tgt, put, &nw, &nd);
     if (why >= 0) { s_cpst_fb[why]++; return 0; }
+    { static int ev = -1; static u32 k; if (__builtin_expect(ev < 0, 0)) { const char* e = getenv("CHUNK_REFUSE"); ev = e ? atoi(e) : 0; }   /* tests: every n-th chunk word by word */
+      if (__builtin_expect(ev > 0, 0) && ++k % (u32)ev == 0) { wf_undo(); s_cpst_fb[CPF_METHOD]++; return 0; } }
     extern int rsx_walk_live(void); const int every = rsx_walk_live(), live = __builtin_expect(every > 0, 0) && s_cp_nchunk % (u32)every == 0;
     const u32 bound = (nd + 2u) << live, base = live ? rsx_cp_reserve(bound, &ridx) : rsx_cp_reserve_lists(bound, s_wf_slack, &ridx);
     if (base == 0xFFFFFFFFu) { wf_undo(); s_cpst_noroom++; return 0; }
@@ -3470,6 +3497,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                        * TRIANGLES only (strips/fans keep the per-word behaviour). */
                       const int dco = (type == 2 && method == 0x1824u && count > 1 && gcm_dcoal_active() &&
                                        s_state.primitive_type == RSX_PRIMITIVE_TRIANGLES);
+                      if (method == 0x0100u) { extern void rsx_sd_packet(u32); rsx_sd_packet(type == 2 ? count : 0u); }
                       for (u32 i = 0; i < count; i++) {
                           const u32 m = (type == 0) ? method + i * 4u : method;
                           const u32 d = GCM_FIFO_ARG(i);
@@ -3504,6 +3532,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                       continue;
                   }
               } }
+            if (method == 0x0100u && subch <= 1u) { extern void rsx_sd_packet(u32); rsx_sd_packet(type == 2 ? count : 0u); }
             for (u32 i = 0; i < count; i++) {
                 u32 dea = gcm_io2ea(s_fifo_getoff + 4 + i * 4);
                 if (!dea) break;

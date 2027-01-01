@@ -100,7 +100,7 @@ static __attribute__((noinline)) u32 wf_pd_n(const u8* p, u32 count)
     if (count < PD_HEAD_MIN + 1u) return 0;
     const u32 w = gcm_read_be32_direct(p), n = w & 0xFFFFu; if ((w & 0xFFFF0000u) != PD_LIST || !n) return 0;
     PdHead h; pd_head(&h, p + 4);
-    return h.words + h.item * n == count ? n : 0;
+    return h.words + h.item * n == count && pd_head_ok(p + 4) ? n : 0;
 }
 static u32 s_wf_slack;   /* TIGHT_ROOM: the part of the chunk's bound its lists do not need as lists */
 static __attribute__((noinline)) u32 wf_sd_count(const u8* p, u32 count)
@@ -150,12 +150,13 @@ static __attribute__((noinline)) void wf_sd(rsx_state* st, const u8* p, u32 coun
 /* relay 20: LIVE_AB sw:524288 = as before */
 #define WF_OLD20() __builtin_expect(g_lab_sw & 524288, 0)
 /* needs an empty open segment (after cp_close). -1 = taken: registers are recorded, constants noted (wf_consts); else the CPF_ reason, nothing changed */
+static u32 s_wf_park;   /* where wf_take met a jump to itself, 0xFFFFFFFF = nowhere: the place of an SPU job that is not done yet */
 static int wf_take(u32 tgt, u32 put, u32* nwords, u32* ndraw)
 {
     extern uint8_t* vm_base; extern volatile int g_lab_sw;
     if (__builtin_expect(!s_wf_init, 0)) wf_init();
     u32 io = tgt, nw = 0, nd = 0, nj = 0, inb = 0, pg = 0xFFFFFFFFu; const u8* pb = NULL; int why;
-    s_wf_np = 0; s_wf_nside = 0; s_wf_slack = 0; const int old20 = WF_OLD20();
+    s_wf_np = 0; s_wf_nside = 0; s_wf_slack = 0; s_wf_park = 0xFFFFFFFFu; const int old20 = WF_OLD20();
 #define WF_FAIL(r) do { why = (r); goto fail; } while (0)
     for (;;) {
         if (__builtin_expect((io >> 20) != pg, 0)) {
@@ -169,6 +170,7 @@ static int wf_take(u32 tgt, u32 put, u32* nwords, u32* ndraw)
             if ((w & 0xFFFFFF00u) == GCM_FLIP_NOTE || (w & 0xFFFF0000u) == 0xFEAD0000u) WF_FAIL(CPF_FLIP);
             if (type == 1) {
                 const u32 jt = w & 0x1FFFFFFCu;
+                if (jt == io) s_wf_park = io;
                 if (jt == io || ++nj > 4096u) WF_FAIL(CPF_PARK);
                 if (!gcm_io2ea(jt)) WF_FAIL(CPF_UNMAPPED);
                 io = jt; nw++; continue;
