@@ -12,6 +12,7 @@
  *                               coarser by the same factor: made for SHADOW_RES 2048 and up.
  *   SHADOW_RES=1024|2048|4096|8192   size of the shadow maps (the game: 1024)
  *   BACK_BUFFERS=3|2            picture buffers: 2 = the GPU waits for the screen, a frame longer than one refresh costs two
+ *   FX_RES, POST_AA, AMBIENT_OCC     see rsx_postfx.h
  *   SHADOWS, TEX_ANISO, TEX_MIPS, RES_SCALE, UPSCALER   as at start-up, now also live
  *
  * RES_SCALE / UPSCALER stay start-up settings while FSR frame generation runs (its swap chain is AMD's). */
@@ -20,6 +21,8 @@
 #define GS_SHADOW 2   /* shadow maps on / off, their size */
 #define GS_RES    4   /* render size, upscaler, back buffer size */
 #define GS_BUFS   8   /* two or three picture buffers */
+#define GS_FX     16  /* size of the smoke and fire picture */
+#define GS_POST   32  /* ambient occlusion, FXAA / SMAA (rsx_postfx.h) */
 #define GS_WAIT_MS 350   /* the size settings: this long after the last change, so walking through a list costs one switch */
 static void sd_empty(const char* why); static void pd_empty(const char* why);   /* rsx_statdraw.h, rsx_picdraw.h */
 static volatile LONG s_gs_pend = 0;
@@ -30,6 +33,7 @@ static volatile u32 s_gs_shdim = 1024;       /* SHADOW_RES asked for; s_shd_dim 
 static volatile float s_gs_shdist = 1.0f;    /* SHADOW_DIST */
 static int s_gs_lit0 = 0;                    /* SHADOW_LIT as started */
 static char s_gs_up[32];                     /* UPSCALER and RES_SCALE as last asked for (render thread) */
+static volatile int s_gs_fx = 0;             /* FX_RES asked for; s_fx_full = in use */
 static volatile u32 s_gs_nbuf = 3;           /* BACK_BUFFERS asked for; s_nbuf = in use */
 static float s_gs_rs = 0.0f;
 
@@ -288,6 +292,15 @@ static void gfx_res_apply(void)
     shared_depth_make();
     s_gs_pend |= GS_SAMP;
 }
+static __declspec(noinline) void gs_post(LONG p)
+{
+    if ((p & GS_FX) && s_gs_fx != s_fx_full) {   /* the smoke and its depth; at full size the smoke shares the surface of the colours, which are not needed any more then */
+        surf_drop(512u, 288u); if (RBW != 512u) surf_drop(RBW, RBH);
+        s_fx_full = s_gs_fx; fprintf(stderr, "[GFXSET] smoke, fire and glow at %s%c", s_fx_full ? "the render size" : "512x288", 10); }
+#ifdef PS3RECOMP_DLSS
+    if (p & (GS_POST | GS_RES)) pfx_apply();
+#endif
+}
 static __declspec(noinline) void gfxset_tick(void)
 {
     shadow_dist_tick(); shadow_cull_tick();
@@ -315,6 +328,7 @@ static __declspec(noinline) void gfxset_tick(void)
         fprintf(stderr, "[GFXSET] %u picture buffers%c", s_nbuf, 10);
     }
     if (p & GS_RES) { gfx_res_apply(); p |= InterlockedAnd(&s_gs_pend, ~GS_SAMP) & GS_SAMP; }
+    gs_post(p);
     if (p & GS_SAMP) samp_rebuild();
     flush_graveyard();
     fprintf(stderr, "[GFXSET] switched (%ld) in %.1f ms: render %ux%u, output %ux%u%c", (long)p, (perf_now() - t0) * 1000.0, RBW, RBH, BBW, BBH, 10);
@@ -336,6 +350,11 @@ void rsx_gfxset(const char* key, const char* v, int boot)
     else if (!strcmp(key, "SHADOW_DIST")) { const float k = (float)atof(v); s_gs_shdist = k >= 1.0f && k <= 4.0f ? k : 1.0f; }
     else if (!strcmp(key, "SHADOW_RES")) { const int d = atoi(v); s_gs_shdim = d == 2048 || d == 4096 || d == 8192 ? (u32)d : 1024u;
         if (boot) s_shd_dim = s_gs_shdim; else if (s_gs_shdim != s_shd_dim) InterlockedOr(&s_gs_pend, GS_SHADOW); }
+    else if (!strcmp(key, "FX_RES")) { s_gs_fx = atoi(v) != 0; if (boot) s_fx_full = s_gs_fx; else if (s_gs_fx != s_fx_full) InterlockedOr(&s_gs_pend, GS_FX); }
+#ifdef PS3RECOMP_DLSS
+    else if (!strcmp(key, "POST_AA")) { const int a = !strcmp(v, "fxaa") ? 1 : !strcmp(v, "smaa") ? 2 : 0; if (a != s_px_aa_want) { s_px_aa_want = a; InterlockedOr(&s_gs_pend, GS_POST); } }
+    else if (!strcmp(key, "AMBIENT_OCC")) { const int a = atoi(v) == 1 ? 1 : atoi(v) == 2 ? 2 : 0; if (a != s_px_ao_want) { s_px_ao_want = a; InterlockedOr(&s_gs_pend, GS_POST); } }
+#endif
     else if (boot) return;
     else if (!strcmp(key, "SHADOWS")) { const int on = atoi(v) != 0; if (on != shadows_on() || (s_gs_pend & GS_SHADOW)) { s_gs_shadows = on; InterlockedOr(&s_gs_pend, GS_SHADOW); } }
     else if (!strcmp(key, "BACK_BUFFERS")) { if (rsx_gfxset_fixed()) return; s_gs_nbuf = atoi(v) == 2 ? 2u : 3u; InterlockedOr(&s_gs_pend, GS_BUFS); }
@@ -350,8 +369,8 @@ void rsx_gfxset(const char* key, const char* v, int boot)
 }
 static void gfxset_boot(void)
 {
-    static const char* const keys[] = { "DIST_BLUR", "SHADOW_DIST", "SHADOW_RES" };
-    for (int i = 0; i < 3; i++) { const char* e = getenv(keys[i]); if (e && *e) rsx_gfxset(keys[i], e, 1); }
+    static const char* const keys[] = { "DIST_BLUR", "SHADOW_DIST", "SHADOW_RES", "FX_RES", "POST_AA", "AMBIENT_OCC" };
+    for (int i = 0; i < 6; i++) { const char* e = getenv(keys[i]); if (e && *e) rsx_gfxset(keys[i], e, 1); }
     { const char* e = getenv("TEX_MIPS"); if (e && *e == '0') s_samp_maxlod = 0.0f; }
     { const char* e = getenv("UPSCALER"); snprintf(s_gs_up, sizeof s_gs_up, "%s", e ? e : ""); }
     s_gs_rs = s_gs_res = s_out_scale > 1.0f ? s_out_scale : s_res_scale;

@@ -136,6 +136,13 @@ static void rs_keep(u32 x, u32 y)
         else r->b = r->a;
     }
 }
+#ifdef PS3RECOMP_DLSS
+static __declspec(noinline) void pfx_keep(void)   /* the places of rsx_postfx.h stay in the main list */
+{
+    if (s_px_aoat != ~0u) rs_keep(s_px_aoat, s_px_aoat);
+    if (s_px_aaat != ~0u) rs_keep(s_px_aaat - 1u, s_px_aaat);
+}
+#endif
 static __declspec(noinline) void rs_plan(u32 last_scene, u32 composite, u32 fi, D3D12_CPU_DESCRIPTOR_HANDLE shared_dsv, u64 srv, u64 samp)
 {
     s_rs_i = 0; s_rs_at = ~0u; s_rs_void = 0; s_rs_small = 0;
@@ -146,6 +153,7 @@ static __declspec(noinline) void rs_plan(u32 last_scene, u32 composite, u32 fi, 
 #ifdef PS3RECOMP_DLSS
     if (last_scene != ~0u) rs_keep(last_scene, last_scene);
     if (composite != ~0u) rs_keep(composite, composite);
+    pfx_keep();   /* no condition here, see pfx_light */
     for (int k = 0; k < s_dlss_nov; k++) rs_keep(s_dlss_ov[k][0], s_dlss_ov[k][1]);
 #endif
     u32 n = 0, parts = 0;
@@ -235,6 +243,14 @@ static __declspec(noinline) u32 rs_step(u32 d, int rt, const int* m, int zs)
         if (z) { s_rs_void = ~0ull; s_rs_small = (r->fl & RS_SMALL) != 0; d = z; }
     }
     if (__builtin_expect(s_rs_tr, 0)) s_rs_trd = d;
+    return d;
+}
+/* rsx_postfx.h: occlusion before the first light, edges behind the finished picture */
+static __declspec(noinline) u32 pfx_step(u32 d, int rt, const int* m, int zs)
+{
+#ifdef PS3RECOMP_DLSS
+    if (__builtin_expect(d == s_px_aoat || d == s_px_aaat, 0) && pfx_at(d, rt, m, zs)) s_rs_void = ~0ull;
+#endif
     return d;
 }
 static __declspec(noinline) void rs_help(void) { while (rs_work()) InterlockedIncrement(&s_rs_by_rt); }   /* behind the record loop */

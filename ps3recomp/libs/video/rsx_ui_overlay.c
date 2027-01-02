@@ -659,6 +659,9 @@ static MItem s_mi[] = {
 #ifdef PS3RECOMP_FFX_FG   /* not in a normal build: PS3RECOMP_FSR_FG in CMakeLists.txt */
     { "FSR_FG",          "Frame Generation",   1, 2, { "0", "1" }, { "Off", "On (FSR)" } },
 #endif
+#ifdef PS3RECOMP_DLSS
+    { "POST_AA",         "Anti-Aliasing",      0, 3, { "off", "fxaa", "smaa" }, { "Off", "FXAA", "SMAA" } },   /* rsx_postfx.h */
+#endif
     { "PRESENT_VSYNC",   "VSync",              0, 2, { "0", "1" }, { "Off", "On" } },
     { "BACK_BUFFERS",    "Buffering",          0, 2, { "3", "2" }, { "Triple", "Double" } },
     { "UI_FPS_CAP",      "Frame Rate Limit",   0, 16, { "0", "240", "200", "180", "165", "144", "120", "100", "90", "82", "72", "60", "50", "45", "40", "30" },
@@ -683,6 +686,10 @@ static MItem s_mi[] = {
     { "SHADOW_RES",      "Shadow Quality",     0, 4, { "1024", "2048", "4096", "8192" }, { "Original", "High", "Very High", "Ultra" } },
     { "SHADOW_DIST",     "Shadow Distance",    0, 4, { "1", "1.5", "2", "3" }, { "Original", "1.5x", "2x", "3x" } },
     { "DIST_BLUR",       "Distance Blur",      0, 3, { "game", "nohaze", "off" }, { "Original", "No Haze", "Off" } },
+#ifdef PS3RECOMP_DLSS
+    { "AMBIENT_OCC",     "Ambient Occlusion",  0, 3, { "0", "1", "2" }, { "Off (original)", "Normal", "Strong" } },   /* rsx_postfx.h */
+#endif
+    { "FX_RES",          "Effects Resolution", 0, 2, { "0", "1" }, { "Original", "Full" } },   /* particle_size */
     { "TEX_ANISO",       "Texture Filtering",  0, 5, { "-1", "0", "4", "8", "16" }, { "Game Default", "Bilinear", "4x Anisotropic", "8x Anisotropic", "16x Anisotropic" } },
     { "TEX_MIPS",        "Mipmaps",            0, 2, { "1", "0" }, { "On", "Off" } },
     /* the port's detail distances, so far only launcher variables */
@@ -735,7 +742,7 @@ static float s_tab_r[TAB_N][4];
 static float s_trk_x0[MR_N], s_trk_x1[MR_N];   /* slider tracks of the last layout (0 = not a slider) */
 static int mi_live_gfx(const char* k)   /* the graphics settings rsx_gfxset.h switches while the game runs */
 {
-    static const char* const g[] = { "RES_SCALE", "UPSCALER", "SHADOWS", "SHADOW_RES", "SHADOW_DIST", "DIST_BLUR", "TEX_ANISO", "TEX_MIPS", "BACK_BUFFERS" };
+    static const char* const g[] = { "RES_SCALE", "UPSCALER", "SHADOWS", "SHADOW_RES", "SHADOW_DIST", "DIST_BLUR", "TEX_ANISO", "TEX_MIPS", "BACK_BUFFERS", "POST_AA", "AMBIENT_OCC", "FX_RES" };
     for (int i = 0; i < (int)(sizeof g / sizeof g[0]); i++) if (!strcmp(k, g[i])) return 1;
     return 0;
 }
@@ -743,7 +750,7 @@ int rsx_reflex_available(void); extern volatile int g_set_reflex;
 static int mi_tab(int i)
 {
     const char* k = s_mi[i].key;
-    static const char* const video[] = { "FULLSCREEN", "RES_SCALE", "UPSCALER", "FSR_FG", "PRESENT_VSYNC", "BACK_BUFFERS", "UI_FPS_CAP", "LOW_LATENCY", "MEM_FULL" };
+    static const char* const video[] = { "FULLSCREEN", "RES_SCALE", "UPSCALER", "POST_AA", "FSR_FG", "PRESENT_VSYNC", "BACK_BUFFERS", "UI_FPS_CAP", "LOW_LATENCY", "MEM_FULL" };
     if (i >= MOD_0) return *k ? TAB_MODS : -1;
     if (!strncmp(k, "PAD_", 4) || !strcmp(k, "KBM_GLYPHS")) return TAB_CONTROLS;
     for (int v = 0; v < (int)(sizeof video / sizeof video[0]); v++) if (!strcmp(k, video[v])) return TAB_VIDEO;
@@ -772,6 +779,9 @@ static const char* mi_help(int i)
         { "SHADOW_RES",      "Finer shadows: thin things like power lines keep theirs. Costs GPU time." },
         { "SHADOW_DIST",     "Sharper shadows reach further out. The nearer ones get coarser by the same factor, so raise Shadow Quality too. Costs CPU time." },
         { "DIST_BLUR",       "No Haze keeps the far blur but not the glow it puts around nearer things. Off shows the distance sharp, objects popping in too." },
+        { "POST_AA",         "Smooths edges in the finished picture. SMAA keeps textures sharper, FXAA softens a little more. Only used with Upscaling off or FSR 1.0; DLAA, DLSS and FSR already do it." },
+        { "AMBIENT_OCC",     "Darkens corners and the places where things stand close together. Only indirect light changes, not sun or lamps. Costs GPU time." },
+        { "FX_RES",          "Smoke, fire and glow. Full draws them at the resolution the game renders at instead of 512x288. Costs GPU time in thick smoke." },
         { "TEX_ANISO",       "Sharper ground and walls seen at a flat angle." },
         { "TEX_MIPS",        "Off = distant surfaces shimmer. Only for comparing." },
         { "LOD_CLASS_SCALE", "How far away things keep their full detail, within the city blocks loaded in detail (see Detailed City Blocks). Costs CPU time." },
@@ -1234,7 +1244,7 @@ static void build_menu(void)
     const float top = mix(92.0f, 40.0f, sl), bot = mix(UIOV_VW_H - 70.0f, UIOV_VW_H - 26.0f, sl), fade = 30.0f;
     const float rows_h = mix(398.0f, 440.0f, sl), rmax = mix(40.0f, 32.0f, sl);
     const float rh = (nrow + 0.4f) * rmax <= rows_h ? rmax : rows_h / (nrow + 0.4f);
-    const float cx = (px0 + px1) * 0.5f, lsz = rh * mix(0.65f, 0.60f, sl);
+    const float lfull = rmax * mix(0.65f, 0.60f, sl), cx = (px0 + px1) * 0.5f, lsz = fminf(rh * 0.70f, lfull);   /* a full tab closes its rows up more than its letters */
     float c0[4], c1[4], wt[4], gr[4], bl[4];
     if (s_menu_quitonly) {   /* v195: "Quit Game" from the pause menu: only the confirmation */
         rgba(wt, 0.97f, 0.97f, 0.97f, 1); rgba(gr, 0.60f, 0.60f, 0.60f, 1); rgba(bl, BLUE[0], BLUE[1], BLUE[2], 1);

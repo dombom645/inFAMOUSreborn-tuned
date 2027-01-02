@@ -1017,12 +1017,12 @@ static void res_scale_dims(u32* w, u32* h)
     if (s_res_scale > 1.0f && s_bbw && *w == s_d3d.width && *h == s_d3d.height) { *w = s_bbw; *h = s_bbh; }
 }
 #include "rsx_particle_resolution.h"
+static int s_fx_full = -1;   /* FX_RES (rsx_gfxset.h switches it between two frames); PARTICLE_FULLRES: its old name */
 static void particle_size(u32* w, u32* h)
 {
-    static int on = -1;
-    if (on < 0) { const char* e = getenv("PARTICLE_FULLRES"); on = e && atoi(e) != 0;
-        fprintf(stderr, "[PARTICLE81] full-resolution particles %s\n", on ? "ON" : "OFF"); }
-    rsx_particle_size(w, h, on, s_d3d.width, s_d3d.height);
+    if (s_fx_full < 0) { const char* e = getenv("PARTICLE_FULLRES"); s_fx_full = e && atoi(e) != 0;
+        fprintf(stderr, "[PARTICLE81] full-resolution particles %s\n", s_fx_full ? "ON" : "OFF"); }
+    rsx_particle_size(w, h, s_fx_full, s_d3d.width, s_d3d.height);
     res_scale_dims(w, h);   /* v154 */
 }
 /* Command-list-local state: reset whenever the list is reset. All writers,
@@ -4893,6 +4893,18 @@ static u32 va_min(void);
 static int va_submit(const u32* list, u32 first, u32 n, VPSlot* out);
 static void defer_release(ID3D12Resource* r);   /* below, with off_rt_get */
 static void srvc_forget(ID3D12Resource* r);     /* relay 11, with srv_write_ex */
+#include "rsx_postfx_patch.h"
+#ifdef PS3RECOMP_DLSS
+static void pfx_program(u32 uhash, int unit);   /* rsx_postfx.h */
+#else
+static void pfx_program(u32 uhash, int unit) { (void)uhash; (void)unit; }
+#endif
+/* The calls into rsx_postfx.h stand without a condition of their own: a new branch in a hot function makes the compiler drop its training data (2% fps) */
+static __declspec(noinline) void pfx_light(char* hlsl, size_t cap, u32 uhash, int fits)
+{
+    if (!fits) return;
+    const int unit = pfx_patch_light(hlsl, cap); if (unit >= 0) pfx_program(uhash, unit);
+}
 /* ---- guest-FP PSO cache index ---- */
 #define FPI_SIZE 16384u
 static int s_fpi[FPI_SIZE];      /* open addressing: VPFPEntry index + 1, 0 = empty */
@@ -5719,6 +5731,9 @@ static ID3D12PipelineState* vp_get_fp_pso_impl(int vsk /* VSK(shader slot, verte
             fprintf(stderr, "[BLENDSGN] fp=0x%X pass %c: %s%c", fp_addr, ((blend >> 30) & 1u) ? 'N' : 'P',
                     sr > 0 ? "output rewritten" : "PATCH FAILED", 10); }
     }
+#ifdef PS3RECOMP_DLSS
+    pfx_light(hlsl, sizeof hlsl, uhash, (fp_buffered != 0) & (nrt == 1));   /* rsx_postfx.h */
+#endif
     {   /* v34 SHADOWS. The clamp counts without a shadow lookup too: then everything is lit, and the same shader is used again when the menu turns the shadows off */
         /* v170 SUN_NDL_CLAMP (default 1; 0 = off): inFamous' sun-cascade light FPs (fph 89916613 / 86958E8F /
          * 58343B08 / ... one per time of day) compute the sun term as shadow * dot(N,-L) with N.L NOT clamped,
@@ -11581,7 +11596,7 @@ static inline void gq_mark(u64 lab)
     s_gq_lab[p][n] = lab; s_gq_n[p] = n + 1;
 }
 /* finer steps (labels 16..): gq_step(n) starts step n, gq_step(0) goes back to the world pass that was running */
-enum { GS_ZCOPY = 16, GS_SCENE, GS_OVL, GS_FIN, GS_SCREEN, GS_ZCONV, GS_OM, GS_DLSS_IN, GS_MV, GS_DLSS, GS_MERGE, GS_PDZ, GS_OUT, GS_UI, GS_TAIL, GS_HIDE, GS_N };
+enum { GS_ZCOPY = 16, GS_SCENE, GS_OVL, GS_FIN, GS_SCREEN, GS_ZCONV, GS_OM, GS_DLSS_IN, GS_MV, GS_DLSS, GS_MERGE, GS_PDZ, GS_OUT, GS_UI, GS_TAIL, GS_HIDE, GS_AO, GS_AA, GS_N };
 static u64 s_gq_pass;
 void rsx_gq_step(int n) { if (n) gm_mark((u32)n, 0, 0, 0, 0); if (s_gq_on > 0) gq_mark(n ? (u64)n : s_gq_pass); }
 static void gq_label_str(u64 lab, char* o, size_t on)
@@ -11596,7 +11611,13 @@ static void gq_label_str(u64 lab, char* o, size_t on)
     snprintf(o, on, "%s %ux%u x%u%s", (lab & 0x10) ? "back" : "rt", w, h, nrt, (lab & 1) ? " +z" : "");
 }
 #ifdef PS3RECOMP_DLSS
+#ifdef PS3RECOMP_DLSS
+static int s_px_aa; static void pfx_aa_run(int slot);   /* rsx_postfx.h */
+#endif
 #include "rsx_hudnative.h"   /* the HUD at the output size */
+#ifdef PS3RECOMP_DLSS
+#include "rsx_postfx.h"      /* ambient occlusion, FXAA, SMAA */
+#endif
 #endif
 /* frame start (cmd list just reset, previous frame finished on the GPU): fold the previous frame in */
 #include "rsx_perfhud.h"   /* GPU side of the detailed F1 counter */
@@ -13428,6 +13449,7 @@ static void render_frame_exec(void)
                 { const double t = hn_t(); hn_plan(dlss_composite); if (s_hn_log > 0) s_hn_ms[s_hn == 1][0] += hn_t() - t; }
                 if (s_hn) s_dlss_nov = s_dlss_ov2 = 0; else dlss_ov_begin();
             }
+            pfx_plan(dsv_handle, rtv_handle);
             rs_plan(dlss_last_scene, dlss_composite, fi, dsv_handle, gh_base.ptr, samp_base.ptr);
 #else
             rs_plan(~0u, ~0u, fi, dsv_handle, gh_base.ptr, samp_base.ptr);
@@ -13436,7 +13458,7 @@ static void render_frame_exec(void)
                 /* REC_SPLIT: at the draw behind a run's first one the rest of the run goes to the workers; the loop goes on behind it in a new list, where only the
                  * targets are bound (rs_v: all ones, otherwise 0). No branch here, and one ?: in place of the one the loop's condition loses by d changing in here:
                  * another control flow would cost this function its profile (how much that is was never measured cleanly). REC_SPLIT_NOTE in rsx_recsplit.h says how to check */
-                d = rs_step(d, cur_rt, cur_m, cur_zs);
+                d = pfx_step(rs_step(d, cur_rt, cur_m, cur_zs), cur_rt, cur_m, cur_zs);
                 const u64 rs_v = s_rs_void;
                 cur_srv |= rs_v; cur_vcb |= rs_v; cur_fcb |= rs_v; cur_vbv.BufferLocation &= ~rs_v; cur_ir = (ID3D12Resource*)((u64)(size_t)cur_ir & ~rs_v);
                 cur_vchunk |= (u32)rs_v; cur_sref |= (u32)rs_v; cur_samp = rs_v ? -1 : cur_samp; seen_small_vp |= s_rs_small;
@@ -13984,6 +14006,9 @@ static void render_frame_exec(void)
                             dr->vs_idx, dr->cb_slot, dr->vb_byte_offset / 256,
                             dr->cull, dr->blend, 10); } }
             }
+#ifdef PS3RECOMP_DLSS
+            pfx_end();
+#endif
             rs_help(); rs_report(s_rf_count);
             {   /* Low-rate evidence for A/B runs; no work unless BIND_STATS=1. */
                 static int bs = -1; static u64 sr = 0, vc = 0, fc = 0, vb = 0; static u32 nf = 0;

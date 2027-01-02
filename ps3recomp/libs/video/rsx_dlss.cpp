@@ -209,6 +209,8 @@ uint32_t s_render_w = 0, s_render_h = 0;   /* the size the game renders at */
 /* 1 = no DLSS / FSR that needs depth and camera, but rsx_hide.inl does: draws are noted, the scene's depth is copied and moving
  * things are found as for the upscaler; no shift of the picture, no copies of it. Changes between frames only (rsx_dlss_watch_set). */
 int s_watch = 0;
+int s_coll = 0;                             /* s_watch or bit 0 of s_pfx, one value: collecting() runs for every draw */
+int s_pfx = 0;                              /* rsx_dlss_pfx_set: 1 = the camera, 2 = the composite, also without an upscaler */
 uint32_t s_out_w = 0, s_out_h = 0;         /* the size DLSS writes (the backbuffer); larger when upscaling */
 uint32_t s_jphases = 16;                   /* jitter sequence length: 8 x (output / render)^2, at least 16 */
 inline bool upscaling() { return s_out_w != s_render_w || s_out_h != s_render_h; }
@@ -1026,7 +1028,7 @@ void rsx_dlss_device_init(ID3D12Device* dev, uint32_t render_w, uint32_t render_
 {
     cfg_load();
     if (dev) s_dev = dev;
-    struct Latch { ~Latch() { s_watch = watch_want(); } } latch;   /* whichever way this ends */
+    struct Latch { ~Latch() { s_watch = watch_want(); s_coll = s_watch | (s_pfx & 1); } } latch;   /* whichever way this ends */
     s_render_w = render_w; s_render_h = render_h;
     s_out_w = out_w ? out_w : render_w; s_out_h = out_h ? out_h : render_h;
     {   /* NVIDIA's guidance: texture LOD bias log2(render / output) - 1, and 8 x (output / render)^2 jitter phases */
@@ -1106,7 +1108,7 @@ void rsx_dlss_device_init(ID3D12Device* dev, uint32_t render_w, uint32_t render_
 }
 
 int rsx_dlss_active(void) { return (s_ngx_ok || s_ffx_ok || s_fsr1_ok) && !s_failed; }
-static int collecting(void) { return s_watch || (rsx_dlss_active() && g.mv); }   /* camera and objects of every scene draw (g.mv is 0 for FSR 1.0) */
+static int collecting(void) { return s_coll || (rsx_dlss_active() && g.mv); }   /* camera and objects of every scene draw (g.mv is 0 for FSR 1.0) */
 int rsx_dlss_watching(void) { return s_watch; }
 int rsx_dlss_upscaling(void) { return rsx_dlss_active() && upscaling(); }
 int rsx_dlss_probe_on(void) { cfg_load(); return g.probe && s_pstate < 2; }
@@ -1173,7 +1175,7 @@ void rsx_dlss_note_many(uint32_t n, uint32_t last_index, uint32_t zeta_off)
 }
 
 /* v243K: 1 when DLSS / FSR or the probe is configured; the backend skips all per-draw hooks otherwise. */
-int rsx_dlss_hooks_on(void) { cfg_load(); return ((g.mode && (g.backend != 2 || rsx_dlss_hud_native())) || g.probe || s_watch) ? 1 : 0; }   /* FSR 1.0: only to know where the scene ends */
+int rsx_dlss_hooks_on(void) { cfg_load(); return ((g.mode && (g.backend != 2 || rsx_dlss_hud_native())) || g.probe || (s_watch | s_pfx)) ? 1 : 0; }   /* FSR 1.0: only to know where the scene ends */
 
 void rsx_dlss_handoff(int present)
 {
@@ -1873,7 +1875,7 @@ extern "C" void rsx_dlss_native_end(ID3D12GraphicsCommandList* cl, int scene)
 #endif
 }
 extern "C" int rsx_dlss_hud_native(void) { static int on = -1; if (on < 0) { const char* e = getenv("HUD_NATIVE"); on = !(e && !strcmp(e, "0")); } return on; }
-extern "C" int rsx_dlss_collects(void) { return collecting(); }
+extern "C" int rsx_dlss_collects(void) { return s_watch || (rsx_dlss_active() && g.mv); }   /* for the motion of objects: not for s_pfx */
 
 /* A live change of the upscaler or of the sizes (see rsx_dlss.h). */
 extern "C" int rsx_dlss_fg_on(void)
@@ -1920,7 +1922,10 @@ static void notes_clear(void)
     s_hist_ok = 0; s_prev_cam_valid = 0; s_obj_prev_valid = 0; s_zsnap = 0;
 }
 extern "C" int rsx_dlss_watch_due(void) { return watch_want() != s_watch; }
-extern "C" void rsx_dlss_watch_set(void) { s_watch = watch_want(); notes_clear(); }
+extern "C" void rsx_dlss_watch_set(void) { s_watch = watch_want(); s_coll = s_watch | (s_pfx & 1); notes_clear(); }
+extern "C" void rsx_dlss_pfx_set(int need) { if (need != s_pfx) { s_pfx = need; s_coll = s_watch | (need & 1); notes_clear(); } }
+extern "C" uint32_t rsx_dlss_pfx_composite(void) { return (s_pfx & 2) ? s_exec.composite : 0xFFFFFFFFu; }   /* without an upscaler too */
+extern "C" int rsx_dlss_is_fsr1(void) { return g.backend == 2; }
 /* the end of a presented frame: what dlss_frame does for its own history */
 static void watch_end(void)
 {

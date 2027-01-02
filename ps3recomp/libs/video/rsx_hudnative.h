@@ -143,6 +143,7 @@ static __declspec(noinline) void hn_scene(u32 fi, D3D12_CPU_DESCRIPTOR_HANDLE rt
 {
     ID3D12GraphicsCommandList* const cl = s_d3d.cmd_list;
     rsx_gq_step(GS_OM); rsx_dlss_objmv_set(om_pass(cl));
+    pfx_aa_run(s_hn_slot);                          /* FSR 1.0 wants smooth edges (rsx_postfx.h) */
     u32 st = (u32)s_d3d.off_rt[s_hn_slot].st;
     rsx_dlss_native_scene(cl, s_d3d.off_rt[s_hn_slot].res, &st, s_d3d.render_targets[fi], rtv.ptr);
     s_d3d.off_rt[s_hn_slot].st = (D3D12_RESOURCE_STATES)st;

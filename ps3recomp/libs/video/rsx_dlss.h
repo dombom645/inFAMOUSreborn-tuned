@@ -158,6 +158,10 @@ void  rsx_dlss_native_scene(struct ID3D12GraphicsCommandList* cl, struct ID3D12R
 void  rsx_dlss_native_end(struct ID3D12GraphicsCommandList* cl, int scene);
 int   rsx_dlss_hud_native(void);
 int   rsx_dlss_collects(void);
+/* rsx_postfx.h: bit 0 = the camera is needed (ambient occlusion), bit 1 = the composite (FXAA, SMAA), also without an upscaler. Both threads idle. */
+void  rsx_dlss_pfx_set(int need);
+uint32_t rsx_dlss_pfx_composite(void);
+int   rsx_dlss_is_fsr1(void);
 /* A full-screen overlay without depth writes is drawn a second time into the scene DLSS works on, instead of being carried over from
  * two copies of the picture (rsx_dlss_capture_overlay). Returns 0 when there is no such scene; the caller restores its target. */
 int   rsx_dlss_overlay_target(struct ID3D12GraphicsCommandList* cl, size_t* rtv);
