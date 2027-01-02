@@ -277,7 +277,8 @@ int64_t sys_timer_usleep(ppu_context* ctx)
       if (s_kus >= 0 && usec <= (uint64_t)s_kus) ps3_spurs_kick(); }
 
     /* LANE_LATE_US (cellSpurs.c): main stuck on particle jobs -> idle particle lanes rejoin */
-    if (usec == 1) { extern void ps3_taskwait_late(void); ps3_taskwait_late(); }
+    if (usec == 5 && (uint32_t)ctx->lr == PGM(0x116824u) && ctx->thread_id == 1) { extern int cellGcm_ref_sleep(void); if (cellGcm_ref_sleep()) return CELL_OK; }   /* few cores: sleep until the renderer has caught up */
+    if (usec == 1) { extern void ps3_taskwait_late(void); ps3_taskwait_late(); extern int ps3_taskwait_poll(void); if (ps3_taskwait_poll()) return CELL_OK; }   /* few cores: sleep until the jobs moved on */
 
     /* v183 PS3_USLEEP_CAP=<lr-hex>:<us>[,<lr-hex>:<us>...]: shorten the sleep of a known POLL site.
      * A poll loop re-checks its condition after every usleep, so waking early only makes it notice

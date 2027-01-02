@@ -1,7 +1,7 @@
 /* Included by rsx_ui_overlay.c: the picture of a story broadcast in the top right corner, where the second game shows its own.
  * The game side (infamous-recomp/main_tv.h) hands over every new picture of the video; here it is made RGB, enlarged with a
  * bicubic filter (the videos are 128x96) and faded in and out. Hidden while a menu, a cutscene or the pause menu is up. The subtitles
- * are the game side's too: they are in the game's own box. */
+ * are the game side's too: they are in the game's own box, or, while the game itself has something to say, above it (tv_line_build). */
 volatile int g_ui_tv_pip = 1;
 #define TV_MW 256
 #define TV_MH 192
@@ -13,6 +13,11 @@ static ID3D12RootSignature* s_tv_rs; static ID3D12PipelineState* s_tv_pso; stati
 static int s_tv_state, s_tv_fresh = 1; static unsigned s_tv_drawn, s_tv_k;
 
 void uiov_tv_alive(void) { s_tv_seen = GetTickCount64(); }
+static char s_tv_ln[512]; static volatile ULONGLONG s_tv_ln_t;
+void uiov_tv_line(const char* t)   /* once per frame while it is up; "" = none */
+{
+    AcquireSRWLockExclusive(&s_tv_lk); if (strcmp(s_tv_ln, t)) snprintf(s_tv_ln, sizeof s_tv_ln, "%s", t); s_tv_ln_t = GetTickCount64(); ReleaseSRWLockExclusive(&s_tv_lk);
+}
 void uiov_tv_frame(int w, int h, const unsigned char* y, unsigned yp, const unsigned char* cr, unsigned crp, const unsigned char* cb, unsigned cbp)
 {
     if (!g_ui_tv_pip || w > TV_MW || h > TV_MH) return;
@@ -51,6 +56,17 @@ static void tv_build(void)   /* its place, a thin dark edge */
     const float w = s_vw * 0.20f > 256.0f ? 256.0f : s_vw * 0.20f, h = w * s_tv_h / s_tv_w, x1 = s_vw * 0.923f, y0 = UIOV_VW_H * 0.07f, a = s_tv_a, e = 1.5f; float c[4];
     s_tv_r[0] = x1 - w; s_tv_r[1] = y0; s_tv_r[2] = x1; s_tv_r[3] = y0 + h;
     rgba(c, 0, 0, 0, 0.75f * a); rect(x1 - w - e, y0 - e, x1 + e, y0, c, c, 0); rect(x1 - w - e, y0 + h, x1 + e, y0 + h + e, c, c, 0); rect(x1 - w - e, y0, x1 - w, y0 + h, c, c, 0); rect(x1, y0, x1 + e, y0 + h, c, c, 0);
+}
+static void tv_line_build(void)   /* the look of the game's subtitles; the lowest row sits right above the first one of its box */
+{
+    char t[512]; AcquireSRWLockShared(&s_tv_lk); const ULONGLONG at = s_tv_ln_t; memcpy(t, s_tv_ln, sizeof t); ReleaseSRWLockShared(&s_tv_lk);
+    if (!*t || s_tv_a <= 0.0f || GetTickCount64() - at > 250) return;
+    const float sz = 24.5f, row = 26.0f; int st[12], ln[12]; const int n = wrap(t, sz, 580.0f, st, ln); float k[4], c[4]; rgba(k, 0, 0, 0, 0.55f * s_tv_a); rgba(c, 0.79f, 0.79f, 0.79f, s_tv_a);
+    for (int i = 0; i < n; i++) {
+        const float x = floorf((s_vw - text_width(t + st[i], ln[i], sz)) * 0.5f * s_k + 0.5f) / s_k, y = 556.0f - row * (n - 1 - i);
+        static const float o[12][2] = { { -2, 0 }, { 2, 0 }, { 0, -2 }, { 0, 2 }, { -1.5f, -1.5f }, { 1.5f, -1.5f }, { -1.5f, 1.5f }, { 1.5f, 1.5f }, { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+        for (int j = 0; j < 12; j++) text_draw(t + st[i], ln[i], x + o[j][0], y + o[j][1], sz, k);
+        text_draw(t + st[i], ln[i], x, y, sz, c); }
 }
 static int tv_init(ID3D12Device* dev, DXGI_FORMAT rtfmt)
 {

@@ -260,8 +260,12 @@ static uint32_t nat_hand3_e8de_loop(spu_context* ctx, int step)
                 ctx->gpr[10] = v105; ctx->gpr[11] = v101;
                 E8_DRAW(1, nat_hand2_e8de_9838, jobmod_e8de8458194f_eDF40_rc_spu_func_00009838, 0x9838, 0x10314, vsp, 8);
             } else {
-                ctx->gpr[10] = e8_v(fresh); ctx->gpr[11] = v105; ctx->gpr[12] = v101;
-                e8_call(ctx, jobmod_e8de8458194f_eDF40_rc_spu_func_0000C2F8, 0xC2F8, 0x101B4, vsp, 8);
+                const int done = (!E8_PREV4() && e8_light(ctx, vsp, vG, vB, sp + 0x240, 0x12840, D, vT._u32[0], R, fresh, v105._u32[0], v101._u32[0]));
+                if (!done) {   /* e8_light may have used the registers */
+                    ctx->gpr[3] = vG; ctx->gpr[4] = spu_ai(spu_ai(vsp, 32), 544); ctx->gpr[5] = spu_ila(0x12840); ctx->gpr[6] = vD; ctx->gpr[7] = vT; ctx->gpr[8] = vB; ctx->gpr[9] = vR;
+                    ctx->gpr[10] = e8_v(fresh); ctx->gpr[11] = v105; ctx->gpr[12] = v101;
+                    e8_call(ctx, jobmod_e8de8458194f_eDF40_rc_spu_func_0000C2F8, 0xC2F8, 0x101B4, vsp, 8);
+                }
             }
             if (__builtin_expect(ask, 0)) e8_pd_hint(ctx, &pd, vsp, vB, place, d4_r16(ctx->ls + 0x12844));
             drawn: ls = ctx->ls;

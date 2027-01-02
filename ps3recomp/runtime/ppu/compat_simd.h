@@ -49,7 +49,7 @@ CX2I(add_epi32, _mm_add_epi32) CX2I(sub_epi32, _mm_sub_epi32) CX2I(mullo_epi32, 
 CX2I(cmpgt_epi32, _mm_cmpgt_epi32) CX2I(cmpeq_epi32, _mm_cmpeq_epi32)
 CX2I(min_epi32, _mm_min_epi32) CX2I(max_epi32, _mm_max_epi32) CX2I(min_epu32, _mm_min_epu32) CX2I(max_epu32, _mm_max_epu32)
 CX2I(unpacklo_epi32, _mm_unpacklo_epi32) CX2I(unpackhi_epi32, _mm_unpackhi_epi32)
-CX2I(unpacklo_epi64, _mm_unpacklo_epi64) CX2I(unpackhi_epi64, _mm_unpackhi_epi64) CX2I(shuffle_epi8, _mm_shuffle_epi8)
+CX2I(unpacklo_epi64, _mm_unpacklo_epi64) CX2I(unpackhi_epi64, _mm_unpackhi_epi64) CX2I(shuffle_epi8, _mm_shuffle_epi8) CX2D(unpacklo_pd, _mm_unpacklo_pd) CX2D(unpackhi_pd, _mm_unpackhi_pd)
 CXSI(srli_epi32, _mm_srli_epi32) CXSI(slli_epi32, _mm_slli_epi32) CXSI(srai_epi32, _mm_srai_epi32)
 CXSI(srli_epi16, _mm_srli_epi16) CXSI(slli_epi16, _mm_slli_epi16)
 
@@ -97,6 +97,7 @@ CX __m256i cx_inserti(__m256i a, __m128i b, int i) { return i & 1 ? cx_ji(cx_loi
 CX __m256i cx_insert_epi32(__m256i a, int x, int i) { typedef int v8 __attribute__((__vector_size__(32))); v8 v = (v8)a; v[i & 7] = x; return (__m256i)v; }
 CX __m128  cx_half(__m256 a, __m256 b, int k) { return k & 8 ? _mm_setzero_ps() : k & 2 ? (k & 1 ? cx_hi(b) : cx_lo(b)) : (k & 1 ? cx_hi(a) : cx_lo(a)); }
 CX __m256  cx_permute2f128(__m256 a, __m256 b, int m) { return cx_j(cx_half(a, b, m & 15), cx_half(a, b, (m >> 4) & 15)); }
+CX __m256i cx_permute2x128(__m256i a, __m256i b, int m) { return (__m256i)cx_permute2f128((__m256)a, (__m256)b, m); }
 CX __m128i cx_bytes4(__m128i i) { return _mm_add_epi32(_mm_mullo_epi32(_mm_and_si128(i, _mm_set1_epi32(3)), _mm_set1_epi32(0x04040404)), _mm_set1_epi32(0x03020100)); }
 CX __m128i cx_pick8(__m256i a, __m128i i)   /* any of the eight words for each of four */
 {
@@ -321,6 +322,9 @@ CX unsigned long long cx_tzcnt64(unsigned long long x) { return x ? (unsigned lo
 #define _mm256_insertf128_ps cx_insertf
 #define _mm256_inserti128_si256 cx_inserti
 #define _mm256_permute2f128_ps cx_permute2f128
+#define _mm256_permute2x128_si256 cx_permute2x128
+#define _mm256_unpacklo_pd cx_unpacklo_pd
+#define _mm256_unpackhi_pd cx_unpackhi_pd
 #define _mm256_permutevar8x32_epi32 cx_permutevar8x32
 #define _mm256_permutevar8x32_ps cx_permutevar8x32f
 #define _mm256_i32gather_ps cx_gather_ps

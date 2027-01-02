@@ -22,6 +22,10 @@
 #define LT_SEGS 256
 #define LT_BOLT 112u
 #define LT_MAXBOLTS 64
+#ifndef LT_ONE_BY_ONE
+extern volatile int g_lab_sw;
+#define LT_ONE_BY_ONE (g_lab_sw & 0x800000)   /* live test: each bolt's walk on its own, as before */
+#endif
 
 D4_INL void     lt_w32(uint8_t* p, uint32_t v) { v = __builtin_bswap32(v); memcpy(p, &v, 4); }
 D4_INL void     lt_wf(uint8_t* p, float f)     { lt_w32(p, d4_u(f)); }
@@ -390,6 +394,92 @@ static void lt_walk(const uint8_t* E, uint8_t* B, int branch, lt_rng* R, float* 
     /* the phase moves on, within (-1, 1) */
     const float ph = d4_fnms(d4_h2f(d4_r16(B + 0x4C)), d4_rf(E + 0x124), d4_h2f(d4_r16(B + 0x4A)));
     d4_w16(B + 0x4A, d4_f2h(lt_rem1(ph)));
+}
+
+/* ---- eight walks side by side (lt_walk, the steps of one bolt follow from each other, the bolts do not) ----
+ * A bolt's walk only reads its seed, length and kind, which drawing the bolts before it does not change, so they can all be
+ * walked first. Same operations in the same order per bolt: bit for bit the same. R: the random numbers' state after each. */
+typedef struct { lt_rng R; float x[LT_SEGS], y[LT_SEGS], z[LT_SEGS]; } lt_walked;
+typedef struct { __m256 x, y, z; } lt_v8;
+D4_INL __m256 lt_dot8(const lt_v8* a, const lt_v8* b) { return _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(a->x, b->x), _mm256_mul_ps(a->y, b->y)), _mm256_mul_ps(a->z, b->z)); }
+D4_INL void lt_turn8(__m256* r)   /* rows <-> columns */
+{
+    const __m256 a0 = _mm256_unpacklo_ps(r[0], r[1]), a1 = _mm256_unpackhi_ps(r[0], r[1]), a2 = _mm256_unpacklo_ps(r[2], r[3]), a3 = _mm256_unpackhi_ps(r[2], r[3]);
+    const __m256 a4 = _mm256_unpacklo_ps(r[4], r[5]), a5 = _mm256_unpackhi_ps(r[4], r[5]), a6 = _mm256_unpacklo_ps(r[6], r[7]), a7 = _mm256_unpackhi_ps(r[6], r[7]);
+    const __m256 b0 = _mm256_shuffle_ps(a0, a2, 0x44), b1 = _mm256_shuffle_ps(a0, a2, 0xEE), b2 = _mm256_shuffle_ps(a1, a3, 0x44), b3 = _mm256_shuffle_ps(a1, a3, 0xEE);
+    const __m256 b4 = _mm256_shuffle_ps(a4, a6, 0x44), b5 = _mm256_shuffle_ps(a4, a6, 0xEE), b6 = _mm256_shuffle_ps(a5, a7, 0x44), b7 = _mm256_shuffle_ps(a5, a7, 0xEE);
+    r[0] = _mm256_permute2f128_ps(b0, b4, 0x20); r[1] = _mm256_permute2f128_ps(b1, b5, 0x20); r[2] = _mm256_permute2f128_ps(b2, b6, 0x20); r[3] = _mm256_permute2f128_ps(b3, b7, 0x20);
+    r[4] = _mm256_permute2f128_ps(b0, b4, 0x31); r[5] = _mm256_permute2f128_ps(b1, b5, 0x31); r[6] = _mm256_permute2f128_ps(b2, b6, 0x31); r[7] = _mm256_permute2f128_ps(b3, b7, 0x31);
+}
+D4_INL lt_v8 lt_steer8(const lt_v8* a, const lt_v8* b, __m256 t)   /* lt_steer */
+{
+    const __m256 one = LT_S8(1.0f), c = lt_dot8(b, a), x = _mm256_max_ps(LT_S8(LT_1E4), _mm256_sub_ps(one, c));
+    const __m256 u = _mm256_max_ps(_mm256_min_ps(one, _mm256_mul_ps(lt_rcp8(x), _mm256_sub_ps(t, c))), _mm256_setzero_ps());
+    const lt_v8 v = { _mm256_fmadd_ps(_mm256_sub_ps(b->x, a->x), u, a->x), _mm256_fmadd_ps(_mm256_sub_ps(b->y, a->y), u, a->y), _mm256_fmadd_ps(_mm256_sub_ps(b->z, a->z), u, a->z) };
+    const __m256 q = lt_dot8(&v, &v), ok = _mm256_cmp_ps(q, LT_S8(LT_EPS), _CMP_GT_OQ), r = lt_rsqrt8(_mm256_blendv_ps(one, q, ok));
+    const lt_v8 o = { _mm256_blendv_ps(b->x, _mm256_mul_ps(v.x, r), ok), _mm256_blendv_ps(b->y, _mm256_mul_ps(v.y, r), ok), _mm256_blendv_ps(b->z, _mm256_mul_ps(v.z, r), ok) };
+    return o;
+}
+static void lt_walk8(const uint8_t* E, uint8_t* const* B, uint32_t cnt, lt_walked* W)   /* 1..8 bolts, each of at least one segment */
+{
+    __m128 sn, cs; lt_sincos4(d4_sp(d4_rf(E + 0x260)), &sn, &cs);
+    const __m256 cosa = LT_S8(d4_l0(cs)), one = LT_S8(1.0f);
+    const float e0 = d4_rf(E + 0x250), de = d4_sub(d4_rf(E + 0x254), e0);
+    float d[4][8][LT_SEGS + 8] __attribute__((aligned(32)));   /* direction x, y, z and length, per bolt and step */
+    int32_t n8[8] __attribute__((aligned(32))) = { 0 }, br8[8] __attribute__((aligned(32))); float st[8] __attribute__((aligned(32)));
+    uint32_t most = 0;
+    for (uint32_t k = 0; k < 8; k++) { br8[k] = -1; st[k] = 1.0f; }
+    for (uint32_t k = 0; k < cnt; k++) {
+        const uint32_t n = B[k][0x63]; n8[k] = (int32_t)n; br8[k] = B[k][0x64] != 0xFF ? -1 : 0; if (n > most) most = n;
+        st[k] = d4_mul(d4_mul(s_lt.frac[n], d4_opaque(100.0f)), 1.0f);
+        lt_rng* const R = &W[k].R;
+        lt_seed(R, d4_r32(B[k] + 0x3C), d4_r32(B[k] + 0x30), d4_r32(B[k] + 0x34), d4_r32(B[k] + 0x38));
+        int32_t r4[4][LT_SEGS + 8] __attribute__((aligned(32)));
+        for (uint32_t i = 0; i < n; i++) { r4[0][i] = lt_rand(R); r4[1][i] = lt_rand(R); r4[2][i] = lt_rand(R); r4[3][i] = lt_rand(R); }
+        for (uint32_t i = n; i & 7; i++) r4[0][i] = r4[1][i] = r4[2][i] = r4[3][i] = 0;
+        for (uint32_t i = 0; i < n; i += 8) {   /* as in lt_walk */
+            const __m256 u = LT_S8(LT_U30), two = LT_S8(2.0f), m1 = LT_S8(-1.0f);
+            const __m256 x = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_load_si256((const __m256i*)(r4[0] + i))), u, LT_S8(LT_1E4));
+            const __m256 y = _mm256_fmadd_ps(two, _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_load_si256((const __m256i*)(r4[1] + i))), u), m1);
+            const __m256 z = _mm256_fmadd_ps(two, _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_load_si256((const __m256i*)(r4[2] + i))), u), m1);
+            const __m256 l = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_load_si256((const __m256i*)(r4[3] + i))), u);
+            const __m256 r = lt_rsqrt8(_mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(x, x), _mm256_mul_ps(y, y)), _mm256_mul_ps(z, z)));
+            _mm256_store_ps(d[0][k] + i, _mm256_mul_ps(x, r)); _mm256_store_ps(d[1][k] + i, _mm256_mul_ps(y, r)); _mm256_store_ps(d[2][k] + i, _mm256_mul_ps(z, r));
+            _mm256_store_ps(d[3][k] + i, _mm256_fmadd_ps(LT_S8(de), l, LT_S8(e0)));
+        }
+        const float ph = d4_fnms(d4_h2f(d4_r16(B[k] + 0x4C)), d4_rf(E + 0x124), d4_h2f(d4_r16(B[k] + 0x4A)));   /* the phase */
+        d4_w16(B[k] + 0x4A, d4_f2h(lt_rem1(ph)));
+    }
+    for (uint32_t k = 0; k < 8; k++)   /* lanes that are done, or empty: harmless numbers */
+        for (uint32_t i = ((uint32_t)n8[k] + 7) & ~7u; i < most; i += 8) { _mm256_store_ps(d[0][k] + i, one); for (int j = 1; j < 4; j++) _mm256_store_ps(d[j][k] + i, _mm256_setzero_ps()); }
+
+    const __m256i n = _mm256_load_si256((const __m256i*)n8), branch = _mm256_load_si256((const __m256i*)br8);
+    const __m256 zero = _mm256_setzero_ps(), goal = LT_S8(100.0f);
+    lt_v8 step = { _mm256_load_ps(st), zero, zero }, dir = { one, zero, zero }, pos = { zero, zero, zero };
+    for (uint32_t at = 0; at < most; at += 8) {
+        __m256 in[4][8], out[3][8];
+        for (int j = 0; j < 4; j++) { for (int k = 0; k < 8; k++) in[j][k] = _mm256_load_ps(d[j][k] + at); lt_turn8(in[j]); }
+        for (uint32_t i = 0; i < 8; i++) {
+            const __m256i left = _mm256_sub_epi32(n, _mm256_set1_epi32((int)(at + i)));
+            const __m256i done = _mm256_cmpgt_epi32(_mm256_set1_epi32(1), left);
+            const __m256 stay = _mm256_castsi256_ps(_mm256_or_si256(branch, done));
+            const __m256 share = _mm256_i32gather_ps(s_lt.frac, _mm256_max_epi32(left, _mm256_setzero_si256()), 4);
+            step.x = _mm256_blendv_ps(_mm256_mul_ps(share, _mm256_sub_ps(goal, pos.x)), step.x, stay);
+            step.y = _mm256_blendv_ps(_mm256_mul_ps(share, _mm256_sub_ps(zero, pos.y)), step.y, stay);
+            step.z = _mm256_blendv_ps(_mm256_mul_ps(share, _mm256_sub_ps(zero, pos.z)), step.z, stay);
+            const __m256 q = lt_dot8(&step, &step), ok = _mm256_cmp_ps(q, LT_S8(LT_TINY), _CMP_GT_OQ);
+            const __m256 len = _mm256_and_ps(ok, _mm256_mul_ps(lt_rsqrt8(_mm256_blendv_ps(one, q, ok)), q)), per = lt_rcp8(len);
+            const lt_v8 ahead = { _mm256_mul_ps(per, step.x), _mm256_mul_ps(per, step.y), _mm256_mul_ps(per, step.z) }, rnd = { in[0][i], in[1][i], in[2][i] };
+            const lt_v8 mid = lt_steer8(&rnd, &ahead, cosa);
+            dir = lt_steer8(&mid, &dir, cosa);
+            const lt_v8 s = { _mm256_mul_ps(_mm256_mul_ps(len, dir.x), in[3][i]), _mm256_mul_ps(_mm256_mul_ps(len, dir.y), in[3][i]), _mm256_mul_ps(_mm256_mul_ps(len, dir.z), in[3][i]) };
+            const __m256 fin = _mm256_castsi256_ps(done);
+            pos.x = _mm256_blendv_ps(_mm256_add_ps(pos.x, s.x), pos.x, fin); pos.y = _mm256_blendv_ps(_mm256_add_ps(pos.y, s.y), pos.y, fin); pos.z = _mm256_blendv_ps(_mm256_add_ps(pos.z, s.z), pos.z, fin);
+            out[0][i] = s.x; out[1][i] = s.y; out[2][i] = s.z;
+        }
+        for (int j = 0; j < 3; j++) lt_turn8(out[j]);
+        for (uint32_t k = 0; k < cnt; k++) { _mm256_storeu_ps(W[k].x + at, out[0][k]); _mm256_storeu_ps(W[k].y + at, out[1][k]); _mm256_storeu_ps(W[k].z + at, out[2][k]); }
+    }
 }
 
 /* ---- drawing ---- */
@@ -818,6 +908,7 @@ static int lt_run(spu_context* ctx)
     int any = 0;
     const __m128i bq = spu__vi(g[8]);
     const uint32_t now = d4_r32(E + 0x120);
+    lt_walked W[8]; uint32_t wk = 0, wn = 0;
     for (uint32_t i = 0; i < E[0x366]; i++) {
         uint8_t* const B = bolts + i * LT_BOLT;
         B[0x67] = 0;
@@ -827,10 +918,16 @@ static int lt_run(spu_context* ctx)
         const float life = d4_mul(d4_flt((int32_t)(d4_r32(B + 0x44) - birth)), LT_TICK);
         const float t = beat ? phase : d4_mul(lt_rcp(life), d4_mul(d4_flt((int32_t)(now - birth)), LT_TICK));
         lt_path S; lt_path_of(E, B, ends, &S);
-        float sx[LT_SEGS], sy[LT_SEGS], sz[LT_SEGS];
-        lt_walk(E, B, S.branch, &R, sx, sy, sz);
+        float sx[LT_SEGS], sy[LT_SEGS], sz[LT_SEGS]; const float *wx = sx, *wy = sy, *wz = sz;
+        if (wk == wn) {   /* walk this bolt and the next ones that live, up to eight */
+            uint8_t* L[8]; uint32_t c = 0; int ok = !LT_ONE_BY_ONE;
+            for (uint32_t j = i; ok && j < E[0x366] && c < 8; j++) { uint8_t* const b = bolts + j * LT_BOLT; if ((int32_t)d4_r32(b + 0x44) > (int32_t)now) { L[c++] = b; ok = b[0x63] != 0; } }
+            wk = wn = 0; if (ok && c >= 2) { lt_walk8(E, L, c, W); wn = c; }
+        }
+        if (wk < wn) { memcpy(&R, &W[wk].R, sizeof R); wx = W[wk].x; wy = W[wk].y; wz = W[wk].z; wk++; }
+        else lt_walk(E, B, S.branch, &R, sx, sy, sz);
         lt_box box;
-        if (!lt_draw(ls, E, bolts, B, _mm_add_epi32(bq, _mm_set1_epi32((int)(i * LT_BOLT))), t, &S, &R, sx, sy, sz, V, &box, g[4]._u32[0])) continue;
+        if (!lt_draw(ls, E, bolts, B, _mm_add_epi32(bq, _mm_set1_epi32((int)(i * LT_BOLT))), t, &S, &R, wx, wy, wz, V, &box, g[4]._u32[0])) continue;
         lo = any ? _mm_min_ps(lo, box.lo) : box.lo; hi = any ? _mm_max_ps(hi, box.hi) : box.hi; any = 1;
         if (B[0x63]) { const uint32_t v = B[0x63] + 1u; B[0x67] = (uint8_t)v; drawn += v; V += v * 28; }
     }

@@ -1,4 +1,9 @@
 /* native.h -- local: the sampler for compressed (.xvag / ADPCM) sounds of the mixer (w3, module 203).
+ * INJECT 0x0000BF80 SK_RESAMPLE
+ * INJECT 0x0000CB80 SK_MIX
+ * INJECT 0x0000CD00 SK_TO_FRAMES
+ * INJECT 0x0000CE00 SK_FROM_FRAMES
+ * INJECT 0x0000ECA0 SK_FINDBLOCK
  * INJECT 0x00007F80 SAMPLER_BUFS
  * INJECT_LABEL 0x00007F80 SAMPLER_BUFS_L
  * INJECT 0x0000BC80 SAMPLER_DECODE
@@ -12,6 +17,12 @@
  * Here each buffer gets 64 bytes (16 samples) more, if the scratch stack has room for them; nothing else changes.
  * AUDIO_MUSICBUF=0: off. */
 #pragma once
+#include "../../snd_kern.h"   /* the loops shared by the sound programs */
+#define SK_RESAMPLE(ctx) SK_HOOK(ctx, jobmod_42f77b31ebf2_e0080_rc_spu_func_0000BF80, sk_resample, 0x15770u, SK_RES)
+#define SK_MIX(ctx) SK_HOOK(ctx, jobmod_42f77b31ebf2_e0080_rc_spu_func_0000CB80, sk_mix1, 0x0u, SK_MIX1)
+#define SK_TO_FRAMES(ctx) SK_HOOK(ctx, jobmod_42f77b31ebf2_e0080_rc_spu_func_0000CD00, sk_inter, 0x16C80u, SK_INTER)
+#define SK_FROM_FRAMES(ctx) SK_HOOK(ctx, jobmod_42f77b31ebf2_e0080_rc_spu_func_0000CE00, sk_deint, 0x16D20u, SK_DEINT)
+#define SK_FINDBLOCK(ctx) SK_HOOK(ctx, jobmod_42f77b31ebf2_e0080_rc_spu_func_0000ECA0, sk_find, 0x0u, SK_FIND)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

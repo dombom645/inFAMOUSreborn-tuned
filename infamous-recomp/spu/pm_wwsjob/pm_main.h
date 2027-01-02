@@ -266,6 +266,108 @@ PM_INL int pm_release(spu_context* ctx, uint32_t S, uint32_t inst, uint32_t w0)
     return 1;
 }
 
+static int s_pm_check;                                           /* pm_check.h */
+int spu_prog_note(spu_context* ctx, uint32_t lsa, uint32_t ea, const uint16_t (*out)[2], uint32_t n);   /* spu_interp.c */
+/* ---- a job program without its instructions (prog_text.h) ----
+ * PM_PROG_SKIP=0: copy everything, as the original. 2: also fill the left-out part with rubbish (test).
+ * Should the interpreter ever have to run such a program (no compiled version of some function), it gets the missing part
+ * first: spu_prog_fill, spu_interp.c. PM_LOADSTAT=1: what was copied, every 10 s. */
+#include "../../prog_text.h"
+static int s_prog_skip = -1, s_prog_stat;
+typedef struct { volatile long long n, kept, bytes, left, again, lines, alln; } pm_prog_cnt;
+static pm_prog_cnt s_prog_cnt[sizeof PM_PROGS / sizeof PM_PROGS[0] + 1]; static volatile long long s_prog_t0;
+static __attribute__((noinline, cold)) void pm_prog_init(void)
+{
+    const char* e = getenv("PM_PROG_SKIP"); int on = e && *e ? atoi(e) : 1;
+    if (getenv("SPU_JOBREC") || getenv("SPU_DUMP_OVL") || getenv("SPU_FRAG_DUMP") || getenv("WWS_JOB_INTERP") || ((e = getenv("WWS_JOB_LIFTED")) && *e == '0')) on = 0;
+    s_prog_stat = (e = getenv("PM_LOADSTAT")) && *e == '1';
+    fprintf(stderr, "[PMPROG] job programs are copied %s\n", on == 0 ? "whole" : on == 2 ? "without their instructions, rubbish in their place" : "without their instructions (PM_PROG_SKIP=0 off)");
+    s_prog_skip = on;
+}
+static const pm_prog_row* pm_prog_find(uint32_t ea, uint32_t size)
+{
+    uint32_t w[4]; memcpy(w, vm_base + ea, 16);
+    for (int i = 0; i < 4; i++) w[i] = __builtin_bswap32(w[i]);
+    for (uint32_t i = 0; i < sizeof PM_PROGS / sizeof PM_PROGS[0]; i++)
+        if (PM_PROGS[i].sig[0] == w[0] && PM_PROGS[i].sig[1] == w[1] && PM_PROGS[i].sig[2] == w[2] && PM_PROGS[i].sig[3] == w[3]) {   /* the load is not exactly the program's size (header, +14): 32 bytes less, or up to 9 KB more */
+            const pm_prog_row* const r = &PM_PROGS[i]; const uint32_t last = r->n ? 128u * PM_PROG_OUT[r->at + r->n - 1][1] : 0u;
+            uint32_t hs; memcpy(&hs, vm_base + ea + 20, 4); return __builtin_bswap32(hs) == r->size && size >= last ? r : NULL;
+        }
+    return NULL;
+}
+static uint32_t pm_prog_text_of(const uint8_t* p, const uint16_t (**out)[2])   /* the left-out stretches of the program at p */
+{
+    uint32_t w[4]; memcpy(w, p, 16); for (int i = 0; i < 4; i++) w[i] = __builtin_bswap32(w[i]);
+    for (uint32_t i = 0; i < sizeof PM_PROGS / sizeof PM_PROGS[0]; i++) if (!memcmp(PM_PROGS[i].sig, w, 16)) { *out = PM_PROG_OUT + PM_PROGS[i].at; return PM_PROGS[i].n; }
+    return 0;
+}
+extern uint32_t (*g_spu_prog_text)(const uint8_t* prog, const uint16_t (**out)[2]);
+__attribute__((constructor)) static void pm_prog_ctor(void) { g_spu_prog_text = pm_prog_text_of; }
+static __attribute__((noinline)) void pm_prog_count(const pm_prog_row* r, uint32_t bytes, uint32_t left, int kept)
+{
+    pm_prog_cnt* c = &s_prog_cnt[r ? r - PM_PROGS : sizeof PM_PROGS / sizeof PM_PROGS[0]];
+    __atomic_fetch_add(kept ? &c->kept : &c->n, 1, __ATOMIC_RELAXED); __atomic_fetch_add(&c->bytes, bytes, __ATOMIC_RELAXED); __atomic_fetch_add(&c->left, left, __ATOMIC_RELAXED);
+    extern unsigned long long ps3_ms_now(void);
+    const long long now = (long long)ps3_ms_now(); long long t0 = s_prog_t0;
+    if (!t0) { __atomic_compare_exchange_n(&s_prog_t0, &t0, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); return; }
+    if (now - t0 < 10000 || !__atomic_compare_exchange_n(&s_prog_t0, &t0, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+    const double s = (double)(now - t0) / 1000.0; double all = 0, lft = 0;
+    for (uint32_t i = 0; i <= sizeof PM_PROGS / sizeof PM_PROGS[0]; i++) {
+        pm_prog_cnt* q = &s_prog_cnt[i]; const long long n = __atomic_exchange_n(&q->n, 0, __ATOMIC_RELAXED), k = __atomic_exchange_n(&q->kept, 0, __ATOMIC_RELAXED), b = __atomic_exchange_n(&q->bytes, 0, __ATOMIC_RELAXED), l = __atomic_exchange_n(&q->left, 0, __ATOMIC_RELAXED);
+        if (!n && !k) continue;
+        all += (double)b; lft += (double)l;
+        const long long ag = __atomic_exchange_n(&q->again, 0, __ATOMIC_RELAXED), li = __atomic_exchange_n(&q->lines, 0, __ATOMIC_RELAXED), al = __atomic_exchange_n(&q->alln, 0, __ATOMIC_RELAXED);
+        if (i < sizeof PM_PROGS / sizeof PM_PROGS[0]) fprintf(stderr, "[PMPROG] %u: %.0f loads/s, %.0f kept/s, %.1f MB/s copied, %.1f MB/s left out; %.0f/s the same program again, %.1f of %.0f lines changed\n", 200 + i, n / s, k / s, b / s / 1e6, l / s / 1e6, ag / s, ag ? (double)li / ag : 0.0, ag ? (double)al / ag : 0.0);
+        else fprintf(stderr, "[PMPROG] other inputs: %.0f/s, %.0f kept/s, %.1f MB/s\n", n / s, k / s, b / s / 1e6);
+    }
+    { extern volatile long g_spu_restarts; fprintf(stderr, "[PMPROG] together: %.0f MB/s copied, %.0f MB/s of instructions left out; host frames thrown away %ld times\n", all / s / 1e6, lft / s / 1e6, __atomic_exchange_n(&g_spu_restarts, 0, __ATOMIC_RELAXED)); } { extern void spu_restart_show(void); spu_restart_show(); }
+}
+/* The same program again in this lane: its tables are still there, a job changes at most 4 of these lines of 128 bytes (seen in
+ * recorded jobs). So look first and store only what differs: the voice mixer alone brought 40 KB 10,000 times a second.
+ * sw: 0x400000 = copy all. */
+static __attribute__((noinline)) uint32_t pm_copy_changed(uint8_t* d, const uint8_t* s, uint32_t n)
+{
+    uint32_t i = 0, w = 0;
+    for (; i + 128 <= n; i += 128) {
+        const __m256i a = _mm256_loadu_si256((const __m256i*)(s + i)), b = _mm256_loadu_si256((const __m256i*)(s + i + 32));
+        const __m256i c = _mm256_loadu_si256((const __m256i*)(s + i + 64)), e = _mm256_loadu_si256((const __m256i*)(s + i + 96));
+        const __m256i x = _mm256_or_si256(_mm256_or_si256(_mm256_xor_si256(a, _mm256_loadu_si256((const __m256i*)(d + i))), _mm256_xor_si256(b, _mm256_loadu_si256((const __m256i*)(d + i + 32)))),
+                                          _mm256_or_si256(_mm256_xor_si256(c, _mm256_loadu_si256((const __m256i*)(d + i + 64))), _mm256_xor_si256(e, _mm256_loadu_si256((const __m256i*)(d + i + 96)))));
+        if (__builtin_expect(_mm256_testz_si256(x, x), 1)) continue;
+        _mm256_storeu_si256((__m256i*)(d + i), a); _mm256_storeu_si256((__m256i*)(d + i + 32), b);
+        _mm256_storeu_si256((__m256i*)(d + i + 64), c); _mm256_storeu_si256((__m256i*)(d + i + 96), e); w++;
+    }
+    if (i < n) memcpy(d + i, s + i, n - i);
+    return w;
+}
+/* 1 = loaded (everything but its instructions) */
+static int pm_prog_load(spu_context* ctx, uint32_t lsa, uint32_t ea, uint32_t size, uint32_t tag)
+{
+    if (__builtin_expect(s_prog_skip <= 0, 0)) { if (s_prog_skip < 0) pm_prog_init(); if (!s_prog_skip && !s_prog_stat) return 0; }
+    const pm_prog_row* r = size >= 2048u && lsa == 0x4000u ? pm_prog_find(ea, size) : NULL;
+    const uint16_t (*out)[2] = r ? PM_PROG_OUT + r->at : NULL;
+    const int skip = r && s_prog_skip > 0 && r->n && !s_pm_check && !(g_lab_sw & 8) ? spu_prog_note(ctx, lsa, ea, out, r->n) : 0;
+    uint32_t left = 0; if (__builtin_expect(s_prog_stat, 0)) { if (skip) for (uint32_t i = 0; i < r->n; i++) left += 128u * (out[i][1] - out[i][0]); pm_prog_count(r, size - left, left, 0); }
+    if (!skip) { if (lsa == 0x4000u) spu_prog_note(ctx, 0, 0, NULL, 0); return 0; }
+    pm_dma(ctx, 0x40u, lsa, ea, 512, tag);                  /* the header: also tells the runtime which program this is */
+    uint8_t* const d = ctx->ls + lsa; const uint8_t* const s = vm_base + ea; uint32_t at = 512;
+    if (skip == 2 && !(g_lab_sw & 0x400000) && s_prog_skip == 1) {   /* again the same one */
+        uint32_t w = 0, all = 0;
+        for (uint32_t i = 0; i < r->n; i++) { const uint32_t a = 128u * out[i][0]; if (a > at) { w += pm_copy_changed(d + at, s + at, a - at); all += a - at; } at = 128u * out[i][1]; }
+        if (size > at) { w += pm_copy_changed(d + at, s + at, size - at); all += size - at; }
+        if (__builtin_expect(s_prog_stat, 0)) { pm_prog_cnt* c = &s_prog_cnt[r - PM_PROGS]; __atomic_fetch_add(&c->again, 1, __ATOMIC_RELAXED); __atomic_fetch_add(&c->lines, w, __ATOMIC_RELAXED); __atomic_fetch_add(&c->alln, all >> 7, __ATOMIC_RELAXED); }
+        return 1;
+    }
+    for (uint32_t i = 0; i < r->n; i++) {
+        const uint32_t a = 128u * out[i][0], b = 128u * out[i][1];
+        if (a > at) memcpy(d + at, s + at, a - at);
+        if (__builtin_expect(s_prog_skip == 2, 0)) memset(d + a, 0xA5, b - a);
+        at = b;
+    }
+    if (size > at) memcpy(d + at, s + at, size - at);
+    return 1;
+}
+
 /* ---- the job's command list (0x1B78) ----
  * slot = the slot it fills, prev = the one before it (buffers may be taken over from there). 1 = done; 0 = something
  * could not be had yet: the commands that did work are cleared, call again after the previous job has stored. */
@@ -310,6 +412,7 @@ static int pm_commands(spu_context* ctx, uint32_t prev, uint32_t slot, uint32_t 
                         if (!(pm_r(ls, rbase + 8 * i) & 0x80000000u) || !(o0 & 0x40000000u) || (o1 ^ op) > 15u || want > ((o0 >> 8) & 0x3FFFu)) continue;
                         pm_w(ls, prec + 8 * i, (o0 & ~0x6FC00000u) | 0x10000000u);
                         r0 = o0 | 0x08000000u; r1 = o1;
+                        if (__builtin_expect(s_prog_stat, 0)) pm_prog_count(((pages * i + first) << 10) == 0x4000u ? pm_prog_find(op & ~15u, want << 4) : NULL, 0, 0, 1);
                         break;
                     }
                     if (i < n) { inst = i; page = pages * i + first; goto have; }
@@ -367,7 +470,7 @@ static int pm_commands(spu_context* ctx, uint32_t prev, uint32_t slot, uint32_t 
                     const uint32_t list = ((page + pages) << 10) - size - ((op & 7u) << 4);
                     pm_dma(ctx, 0x40u, list, ea, size, tag_in);
                     pm_dma(ctx, 0x45u, lsa, list, size, tag_in);
-                } else for (;;) {
+                } else if (!pm_prog_load(ctx, lsa, ea, size, tag_in)) for (;;) {
                     const uint32_t c = size < 0x4000u ? size : 0x4000u;
                     pm_dma(ctx, 0x40u, lsa, ea, c, tag_in);
                     if (size < 0x4000u) break;

@@ -362,8 +362,8 @@ const QUALITY: &[Row] = &[
         key: "SHADOW_RES",
         label: "Shadow Quality",
         hint: "Finer shadows: thin things like power lines keep theirs. Costs graphics card time.",
-        vals: &["1024", "2048", "4096"],
-        names: &["Original", "High", "Very High"],
+        vals: &["1024", "2048", "4096", "8192"],
+        names: &["Original", "High", "Very High", "Ultra"],
         fallback: 0,
     },
     Row {

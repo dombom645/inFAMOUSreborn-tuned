@@ -10,7 +10,7 @@
  *   SHADOW_DIST=1|1.5|2|3       the border between the middle and the far shadow map (3000 units = 30 m in the game) moves
  *                               out by this factor. The middle map covers what lies inside its border, so its shadows get
  *                               coarser by the same factor: made for SHADOW_RES 2048 and up.
- *   SHADOW_RES=1024|2048|4096   size of the shadow maps (the game: 1024)
+ *   SHADOW_RES=1024|2048|4096|8192   size of the shadow maps (the game: 1024)
  *   BACK_BUFFERS=3|2            picture buffers: 2 = the GPU waits for the screen, a frame longer than one refresh costs two
  *   SHADOWS, TEX_ANISO, TEX_MIPS, RES_SCALE, UPSCALER   as at start-up, now also live
  *
@@ -119,8 +119,11 @@ static void shadow_dist_tick(void)
             st = -1; fprintf(stderr, "[SHADOW] border table is read-only (0x%lX) -- SHADOW_DIST has no effect%c", (unsigned long)mbi.Protect, 10); return; }
         st = 1;
     }
-    lod_wf(PGM(0x00568340u), 3000.0f * k); lod_wf(PGM(0x00789960u), 0.001f / k); have = k;
-    fprintf(stderr, "[SHADOW] middle / far shadow border at %.0f (SHADOW_DIST %.2f)%c", 3000.0f * k, k, 10);
+    /* the near map goes out with the middle one: its border stayed at 910 (9 m) before, and everything from there on had pixels 11 times
+     * as coarse at 3x. SHADOW_NEAR=1 = as before. */
+    const char* ne = getenv("SHADOW_NEAR"); const float nk = ne && atof(ne) >= 1.0 && atof(ne) <= k ? (float)atof(ne) : k;
+    lod_wf(PGM(0x0056833Cu), 910.0f * nk); lod_wf(PGM(0x00568340u), 3000.0f * k); lod_wf(PGM(0x00789960u), 0.001f / k); have = k;
+    fprintf(stderr, "[SHADOW] shadow borders at %.0f and %.0f (SHADOW_DIST %.2f)%c", 910.0f * nk, 3000.0f * k, k, 10);
 }
 
 /* The SPU jobs drop triangles that cover no pixel centre of the target, by the viewport block of the view they work for
@@ -128,7 +131,12 @@ static void shadow_dist_tick(void)
  * views, +0x1F4 = how many; a view (type 0x0072BD78) has its block at +0x8C8: w, h, and at +0x48 offX, scaleX, scaleY, offY.
  * Without this a finer map would still miss the thin wires the small one dropped. The game fills the block anew every frame
  * (func_002539B0), so the size is put in there (tools/shadow_hooks.py); the tick only covers the frame of the switch. */
-unsigned ps3_shadow_view_dim(unsigned d) { return d == 1024u ? s_shd_dim : d; }
+static u32 shadow_cull_dim(void)
+{
+    static int cap = -1; if (cap < 0) { const char* e = getenv("SHADOW_CULL_MAX"); cap = e && atoi(e) >= 1024 ? atoi(e) : 8192; }
+    return s_shd_dim > (u32)cap ? (u32)cap : s_shd_dim;
+}
+unsigned ps3_shadow_view_dim(unsigned d) { return d == 1024u ? shadow_cull_dim() : d; }
 /* The pool the visibility jobs (50f3) put their finds into: one for all views of a frame, 360 KB in the game (func_00250638), made for
  * the PS3's draw distances. A job that finds it full drops its whole block without a word, so with longer distances (SHADOW_DIST,
  * LOD_CLASS_SCALE) a piece of the city was missing from the far shadow map in some frames: shadows of whole buildings flickered. Ours is
@@ -151,7 +159,7 @@ static void shadow_cull_tick(void)
 {
     static u32 have = 1024; static int logged = 0;
     extern uint8_t* vm_base;
-    const u32 d = s_shd_dim;
+    const u32 d = shadow_cull_dim();
     if ((d == 1024 && have == 1024) || !vm_base) return;
     const u32 sys = lod_be(0x008EA038u);
     if (sys < 0x40000000u || sys >= 0x4F000000u || lod_be(sys) != PGM(0x00728568u)) return;
@@ -162,7 +170,7 @@ static void shadow_cull_tick(void)
         const u32 v = lod_be(arr + 4u * i);
         if (v < 0x40000000u || v >= 0x4F000000u || lod_be(v) != PGM(0x0072BD78u)) continue;
         const u32 b = v + 0x8C8u, w = lod_be(b);
-        if (w != lod_be(b + 4u) || (w != 1024u && w != 2048u && w != 4096u)) continue;
+        if (w != lod_be(b + 4u) || (w != 1024u && w != 2048u && w != 4096u && w != 8192u)) continue;
         const float h = (float)w * 0.5f;
         if (lod_f(b + 0x48u) != h || lod_f(b + 0x4Cu) != h || lod_f(b + 0x50u) != -h || lod_f(b + 0x54u) != h) continue;
         seen++;
@@ -326,7 +334,7 @@ void rsx_gfxset(const char* key, const char* v, int boot)
     if (!key || !v) return;
     if (!strcmp(key, "DIST_BLUR")) g_rsx_dist_blur = !strcmp(v, "nohaze") ? 1.0f : !strcmp(v, "off") ? 2.0f : 0.0f;
     else if (!strcmp(key, "SHADOW_DIST")) { const float k = (float)atof(v); s_gs_shdist = k >= 1.0f && k <= 4.0f ? k : 1.0f; }
-    else if (!strcmp(key, "SHADOW_RES")) { const int d = atoi(v); s_gs_shdim = d == 2048 || d == 4096 ? (u32)d : 1024u;
+    else if (!strcmp(key, "SHADOW_RES")) { const int d = atoi(v); s_gs_shdim = d == 2048 || d == 4096 || d == 8192 ? (u32)d : 1024u;
         if (boot) s_shd_dim = s_gs_shdim; else if (s_gs_shdim != s_shd_dim) InterlockedOr(&s_gs_pend, GS_SHADOW); }
     else if (boot) return;
     else if (!strcmp(key, "SHADOWS")) { const int on = atoi(v) != 0; if (on != shadows_on() || (s_gs_pend & GS_SHADOW)) { s_gs_shadows = on; InterlockedOr(&s_gs_pend, GS_SHADOW); } }

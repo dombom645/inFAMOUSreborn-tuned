@@ -1,4 +1,9 @@
 /* native.h -- local: the voice player of the sound mixer (w3, module 204).
+ * INJECT 0x0000D880 SK_RESAMPLE
+ * INJECT 0x0000DE80 SK_MIX
+ * INJECT 0x00014080 SK_TO_FRAMES
+ * INJECT 0x00014180 SK_FROM_FRAMES
+ * INJECT 0x00010350 SK_FINDBLOCK
  * INJECT 0x00004080 VOICE_ENTER
  * INJECT 0x00011010 VOICE_PUT
  * NATIVE 0x0000CAF8 nat_4437_synth 0x120
@@ -11,6 +16,12 @@
  * come out, so the block goes out silent; the first one fades within 1 ms. State, timing and restart stay as they are.
  * Checked over 12 recordings (~7300 blocks): the state never occurs outside a takeover. AUDIO_TAKEOVER=0: off. */
 #pragma once
+#include "../../snd_kern.h"   /* the loops shared by the sound programs */
+#define SK_RESAMPLE(ctx) SK_HOOK(ctx, jobmod_44377568bd76_e0080_rc_spu_func_0000D880, sk_resample, 0x1A7B0u, SK_RES)
+#define SK_MIX(ctx) SK_HOOK(ctx, jobmod_44377568bd76_e0080_rc_spu_func_0000DE80, sk_mix1, 0x0u, SK_MIX1)
+#define SK_TO_FRAMES(ctx) SK_HOOK(ctx, jobmod_44377568bd76_e0080_rc_spu_func_00014080, sk_inter, 0x1BA60u, SK_INTER)
+#define SK_FROM_FRAMES(ctx) SK_HOOK(ctx, jobmod_44377568bd76_e0080_rc_spu_func_00014180, sk_deint, 0x1BB00u, SK_DEINT)
+#define SK_FINDBLOCK(ctx) SK_HOOK(ctx, jobmod_44377568bd76_e0080_rc_spu_func_00010350, sk_find, 0x0u, SK_FIND)
 #include <stdlib.h>
 #include <string.h>
 #include "spu_native.h"

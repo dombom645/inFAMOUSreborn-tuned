@@ -535,6 +535,21 @@ static int spu_drain_fastret_init(void)
     g_spu_drain_fastret_pub = on;   /* v176 */
     return on;
 }
+/* local (2027-01-01): a job may call pieces of code that came with its DATA (the animation job 6cbb: a few instructions per batch,
+ * run by the interpreter), and such a piece may call the program back. That call has no host frame, so its return ends here
+ * with a pc nothing is lifted for. Until now that unwound everything -- the handwritten job dispatcher's frame too, and the rest of
+ * the run went through the translated one (inFamous: ~18 times a frame). But no host frame waits for that address: it lies behind
+ * the program's own end (size: header +14), and only such a piece runs there. So it goes on inside this bracket, which closes when the
+ * piece returns to its caller. A pc inside the program (a caller's middle) is still unwound. An address that cannot be run at all
+ * stops the SPU (status), so this cannot turn in a circle. SPU_LOADED_CODE=0 / LIVE_AB sw:4096 = as it was. */
+static int spu_in_loaded_code(const spu_context* ctx, uint32_t pc)
+{
+    extern volatile int g_lab_sw; static int on = -1;
+    if (on < 0) { const char* e = getenv("SPU_LOADED_CODE"); on = !(e && *e == '0'); }
+    if (!on || (g_lab_sw & 4096) || !ctx->policy_mode || ctx->resident_ovl < 200 || ctx->status != SPU_STATUS_RUNNING || pc >= 0x3E000u) return 0;
+    const uint8_t* const h = ctx->ls + 0x4014; const uint32_t size = (uint32_t)h[0] << 24 | (uint32_t)h[1] << 16 | (uint32_t)h[2] << 8 | h[3];
+    return size >= 0x400u && size < 0x3A000u && pc >= 0x4000u + size;
+}
 void spu_drain_call(spu_context* ctx, uint32_t return_pc)
 {
     spu_pmp_region((uint32_t)ctx->pc, ctx->resident_ovl, ctx->gpr[0]._u32[0]);   /* local PMPROF: a call returned (or a trampoline is queued at pc) */
@@ -636,6 +651,7 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
                 g_spu_trampoline_fn = spu_indirect_branch;
                 continue;
             }
+            if (spu_in_loaded_code(ctx, pc)) { g_spu_trampoline_fn = spu_indirect_branch; continue; }
         }
         {
             extern void spu_restart_dispatch(spu_context*);

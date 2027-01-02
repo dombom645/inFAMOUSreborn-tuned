@@ -1236,6 +1236,7 @@ int cellGcm_take_flip_pending_synced(void)
  * instead starved wrap recycles and wedged the backend -- don't.) */
 #define GCM_REF_QLEN 4096
 static u32 s_ref_q[GCM_REF_QLEN];
+static volatile LONG s_ref_wait = 0;   /* cellGcm_ref_sleep */
 static volatile u32 s_ref_qhead = 0, s_ref_qtail = 0;   /* single producer+consumer: the ticker */
 
 /* A JUMP/CALL whose target has no IO mapping must not be taken. Taking one
@@ -1458,6 +1459,25 @@ static void gcm_ref_push_at(u32 v, u32 getoff)
     }
     s_ref_q[t % GCM_REF_QLEN] = v; s_ref_last = v;
     s_ref_qtail = t + 1;
+    MemoryBarrier();   /* the counter before the look at the sleepers (they register first, then look at the counter) */
+    if (s_ref_wait > 0) WakeByAddressAll((PVOID)&s_ref_qtail);
+}
+/* The game's main thread is a frame ahead and waits for the renderer (001167C4: usleep(5) until the finished frame's number is there).
+ * usleep(5) is a busy loop, and with few cores it took the renderer's helpers' time: 150 ms of every second at the Warren tower on 4
+ * cores. After 4 looks without news: sleep until the renderer reaches the next number, 1 ms at most, then the game looks again.
+ * 1 = slept. Only where the other waits sleep as well (SIGNOFF_WAIT). */
+int cellGcm_ref_sleep(void)
+{
+    extern int ps3_lean_sleep(void); static u32 seen; static int looks;
+    u32 t = s_ref_qtail;
+    if (s_ref_qhead != t) return 0;          /* one is there and goes out after the pause between two numbers */
+    if (seen != t) { seen = t; looks = 0; }
+    if (looks < 4) { looks++; return 0; }
+    if (!ps3_lean_sleep()) return 0;
+    InterlockedIncrement(&s_ref_wait);       /* full barrier */
+    if (s_ref_qtail == t) WaitOnAddress((volatile VOID*)&s_ref_qtail, &t, sizeof t, 1);
+    InterlockedDecrement(&s_ref_wait);
+    return 1;
 }
 
 /* Global fence-publication counter: lets the lwmutex convoy trace correlate a

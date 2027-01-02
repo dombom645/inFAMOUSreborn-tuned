@@ -491,6 +491,7 @@ out:
 
 #include "items2.h"
 #include "../../more_e8de.h"    /* not in this folder: generated.include in infamous.toml */
+#include "../../draw3_e8de.h"     /* the light writer */
 #include "../../items3_e8de.h"
 
 /* 0x1202C: the job clears its data area 16 bytes a time on every start; all but the last 16 at once here */

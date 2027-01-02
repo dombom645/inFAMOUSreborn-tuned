@@ -30,6 +30,7 @@ typedef struct { uint8_t* ls; u128 g[128]; int pending, cap; long n; } d466_pend
 static SPU_THREAD_LOCAL d466_pend* s_d466_p;
 static int s_d466_cap = -1; static char s_d466_dir[260]; static long s_d466_every, s_d466_count; static volatile long s_d466_n;
 static int s_d466_off;         /* bit i: off in LIVE_AB setting i */
+static int s_d466_foff;        /* the same for emitters with forces (off=d466_forces) */
 static int s_d466_mode = -1;   /* 0 lifted, 1 native, 2 check */
 
 static __attribute__((noinline, cold)) void d466_init(void)
@@ -43,8 +44,8 @@ static __attribute__((noinline, cold)) void d466_init(void)
         fprintf(stderr, "[D466] capturing %ld calls, one in %ld, to %s\n", s_d466_count, s_d466_every, s_d466_dir);
     }
     s_d466_cap = cap;
-    s_d466_off = spu_native_offmask("d466_loop");
-    s_d466_mode = spu_native_mode();
+    s_d466_off = spu_native_offmask("d466_loop"); s_d466_foff = spu_native_offmask("d466_forces");
+    s_d466_mode = spu_native_mode();   if (getenv("D466_CHECK")) s_d466_mode = 2;   /* this loop only, in the running game; with FX_TIME=0 */
 }
 
 static __attribute__((noinline, cold)) void d466_stash(spu_context* ctx, int cap, long n)
@@ -91,6 +92,7 @@ static inline __attribute__((always_inline)) int d466_enter(spu_context* ctx)
         return 0;
     }
     if (__builtin_expect(SPU_NATIVE_OFF_NOW(s_d466_off), 0)) return 0;
+    if (__builtin_expect(s_d466_foff, 0) && ctx->ls[(ctx->gpr[85]._u32[0] + 0x322) & SPU_LS_MASK] && SPU_NATIVE_OFF_NOW(s_d466_foff)) return 0;
     if (__builtin_expect(s_d466_mode == 1, 1)) return d466_particles(ctx);
     if (s_d466_mode == 2 && (++k & (s_spu_nat_every - 1)) == 0) d466_stash(ctx, 0, 0);
     return 0;
@@ -101,7 +103,7 @@ static inline __attribute__((always_inline)) int d466_enter(spu_context* ctx)
         (ctx)->pc = 0x72D8; SPU_XFER(ctx, jobmod_d46637430ef9_e5BB8_rc_spu_func_000072D8); } } while (0)
 #define D466_EXIT(ctx) do { if (__builtin_expect(s_d466_p && s_d466_p->pending, 0)) d466_compare(ctx); } while (0)
 #define D466_ENTER_M(ctx) do { if (spu__p32(r89) == 0) { u128* const _g = (ctx)->gpr;                            \
-        _g[1] = r1; _g[84] = r84; _g[85] = r85; _g[88] = r88; _g[89] = r89; _g[100] = r100; _g[101] = r101;      \
+        _g[1] = r1; _g[84] = r84; _g[85] = r85; _g[88] = r88; _g[89] = r89; _g[90] = r90; _g[99] = r99; _g[100] = r100; _g[101] = r101;      \
         _g[105] = r105; _g[111] = r111; _g[112] = r112; _g[117] = r117; _g[118] = r118; _g[119] = r119;          \
         _g[120] = r120; _g[124] = r124; _g[125] = r125; _g[126] = r126; _g[127] = r127;                          \
         if (d466_enter(ctx)) { r100 = _g[100]; r101 = _g[101]; r112 = _g[112]; goto loc_000072D8; } } } while (0)

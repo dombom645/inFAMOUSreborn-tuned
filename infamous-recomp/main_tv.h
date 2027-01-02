@@ -9,12 +9,13 @@
  * broadcast is shown in the corner they get full volume (times the game's own setting for TVs) and the middle instead.
  * Subtitles: the game has none for these. tv_subs\en.txt next to the exe or one folder up holds ours: "[name of the video]", then lines
  * "from to text" in seconds. They go through the game's own subtitle box, so place, font and size are those of the story's, its option
- * Subtitles turns them off too, and a line of the game itself goes first.
+ * Subtitles turns them off too. When somebody else speaks during a broadcast (a call, a mission), the box is the game's: from then on
+ * until the broadcast is over ours stand above it, drawn by rsx_tvpip.h. TV_SUB_TEST=<from>,<to> puts up a line like that (seconds).
  * TV_PIP=0 = as before. TV_PIP_LOG=1 says what it does; TV_PIP_TEST=<number of the video in oid_manifest.txt>[,seconds] starts one. Hooks: tools/call_hooks.py. */
 #include <chrono>
 void func_002D9C20_game(ppu_context*); void func_00182B68_game(ppu_context*); void func_00183508_game(ppu_context*); void func_00287F40(ppu_context*);
 void func_00051408(ppu_context*); void func_00051560(ppu_context*); void func_0031F050(ppu_context*);
-extern "C" { extern volatile int g_ui_tv_pip; void uiov_tv_alive(void); FILE* uiov_tv_subs(void);
+extern "C" { extern volatile int g_ui_tv_pip; void uiov_tv_alive(void); FILE* uiov_tv_subs(void); void uiov_tv_line(const char*);
 void uiov_tv_frame(int w, int h, const uint8_t* y, uint32_t yp, const uint8_t* cr, uint32_t crp, const uint8_t* cb, uint32_t cbp); }
 PORT_LOCAL_NS {
 constexpr uint32_t kMovies = PGM(0x008EB1E0u), kTvSound = PGM(0x008EB270u), kVolumes = PGM(0x00907DB0u);
@@ -75,11 +76,21 @@ std::vector<TvLine> tv_subs_load()
 void tv_subs(ppu_context* ctx)   /* the line that is due goes to the subtitle box, once */
 {
     static const std::vector<TvLine> ln = tv_subs_load(); static int shown = -1; int i = -1;
+    static bool above = false; static char what[48]; static double sec = 0;
+    const uint32_t box = rd32(PGM(0x00917904u)); const bool on = tv_ok(box, 0x2E0) && vm_base[kTvStore + 0x108];
+    if (strcmp(what, s_tv_what) || s_tv_sec < sec) { memcpy(what, s_tv_what, sizeof what); above = false; } sec = s_tv_sec;
+    static double test[2] = { -1, -1 }; static const char* te = getenv("TV_SUB_TEST"); if (te) { sscanf(te, "%lf,%lf", &test[0], &test[1]); te = nullptr; }
+    if (on && test[0] >= 0 && s_tv_sec >= test[0]) {
+        strcpy((char*)vm_base + kTvText + 7 * 0x200u, "This is a line of the story, as long as the one in the picture, so that the box needs all three of its rows and ours has to stay above it.");
+        ppu_context c; memcpy(&c, ctx, sizeof c); c.gpr[1] = ((uint32_t)ctx->gpr[1] - 0x2000u) & ~0xFu; c.fpr[1] = test[1] - test[0]; tv_call(&c, func_0031F050, box, kTvId + 7, 0); test[0] = -1; }
+    if (on && !above && rd32(box + 0x2DC) != ~0u && rd32(box + 0x2C0) - kTvId >= 7u) { above = true; if (s_tv_log) fprintf(stderr, "[TV] %.2f somebody else speaks: lines go above\n", s_tv_sec); }
     for (size_t k = 0; k < ln.size(); k++) if (s_tv_sec >= ln[k].t0 && s_tv_sec < ln[k].t1 && ln[k].what == s_tv_what) { i = (int)k; break; }
+    if (above) {   /* a line of ours still in the box ends by itself or is replaced */
+        const bool old = on && i >= 0 && rd32(box + 0x2DC) != ~0u && rd32(box + 0x2C0) - kTvId < 7u;
+        uiov_tv_line(on && i >= 0 && !old ? ln[i].text.c_str() : ""); shown = -1; return; }
     if (i == shown) return; if (i < 0) { shown = -1; return; }
-    const uint32_t box = rd32(PGM(0x00917904u)); if (!tv_ok(box, 0x2E0) || !vm_base[kTvStore + 0x108] || ln[i].t1 - s_tv_sec < 0.3) return;
-    if (rd32(box + 0x2DC) != ~0u && rd32(box + 0x2C0) - kTvId >= 8u) return;   /* the game's own line is up */
-    shown = i; const uint32_t k = (uint32_t)i & 7u; memcpy(vm_base + kTvText + k * 0x200u, ln[i].text.c_str(), ln[i].text.size() + 1);
+    if (!on || ln[i].t1 - s_tv_sec < 0.3) return;
+    shown = i; const uint32_t k = (uint32_t)i % 7u; memcpy(vm_base + kTvText + k * 0x200u, ln[i].text.c_str(), ln[i].text.size() + 1);
     ppu_context c; memcpy(&c, ctx, sizeof c); c.gpr[1] = ((uint32_t)ctx->gpr[1] - 0x2000u) & ~0xFu; c.fpr[1] = ln[i].t1 - s_tv_sec; tv_call(&c, func_0031F050, box, kTvId + k, 0);
     if (s_tv_log) fprintf(stderr, "[TV] %.2f line %d\n", s_tv_sec, i);
 }

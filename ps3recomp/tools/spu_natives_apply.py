@@ -22,7 +22,7 @@ import os, re, sys
 MARK = '/* spu_natives_apply */'
 
 
-def apply(path, natives, undo, regions=None, probes=None, externs=None, loops=None, loopcalls=None, atomics=None, injects=None, labels=None, only=None):
+def apply(path, natives, undo, regions=None, probes=None, externs=None, loops=None, loopcalls=None, atomics=None, injects=None, labels=None, only=None, inc='native.h'):
     regions = regions or {}; probes = probes or {}; externs = externs or set(); loops = loops or {}; loopcalls = loopcalls or {}
     atomics = atomics or {}; injects = injects or {}; labels = labels or {}
     s = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
@@ -34,7 +34,7 @@ def apply(path, natives, undo, regions=None, probes=None, externs=None, loops=No
         for l in lines:
             out.append(l)
             if l.startswith('#include "spu_helpers_vec.h"'):
-                out.append('#include "native.h"   ' + MARK)
+                out.append('#include "%s"   ' % inc + MARK)
             m = re.match(r'^(?:static\s+)?void (\w+?_rc_spu_func_([0-9A-F]{8}))\(spu_context\* ctx\) \{$', l)
             if m and only and not m.group(1).startswith(only + '_rc_'): m = None   # ONLY <image>: files that hold several images
             a = int(m.group(2), 16) if m else None
@@ -81,8 +81,10 @@ def apply(path, natives, undo, regions=None, probes=None, externs=None, loops=No
 def main():
     root = sys.argv[1]; undo = '--undo' in sys.argv
     for d in sorted(os.listdir(root)):
-        nh = os.path.join(root, d, 'native.h')
-        if not os.path.isfile(nh): continue
+        nh = os.path.join(root, d, 'native.h'); inc = 'native.h'
+        if not os.path.isfile(nh):   # or <root>/../natives_<name>.h: updaters of older versions leave new files under <root> out
+            inc = 'natives_%s.h' % (d.split('_') + [''])[1]; nh = os.path.join(root, '..', inc); inc = '../../' + inc
+            if not os.path.isfile(nh): continue
         natives = {}; regions = {}; probes = {}
         for a, nm in re.findall(r'^\s*\*?\s*PROBE\s+(0x[0-9A-Fa-f]+)\s+(\w+)\s*$', open(nh, encoding='utf-8').read(), re.M):
             probes[int(a, 16)] = nm
@@ -112,7 +114,7 @@ def main():
             if os.path.isfile(p):
                 if regions and f.endswith('_mg.c'):
                     print('%-40s %-16s regions need the rc file: not hooked (remove it to use rc)' % (d, f)); continue
-                n = apply(p, natives, undo, regions, probes, externs, loops, loopcalls, atomics, injects, labels, only)
+                n = apply(p, natives, undo, regions, probes, externs, loops, loopcalls, atomics, injects, labels, only, inc)
                 print('%-40s %-16s %s' % (d, f, 'removed' if undo else '%d hook(s), %d listed' % (n, len(natives) + len(regions) + len(probes) + len(externs) + len(loops) + len(loopcalls) + len(atomics) + len(injects) + len(labels))))
 
 

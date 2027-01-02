@@ -211,8 +211,19 @@ static void spu_halt_jump(int code)
 
 /* A non-local return replaces the old host call chain without changing
  * any architectural registers, local store, or pending guest work. */
+static struct { volatile unsigned long long key; volatile long n; } s_rst[256];
+void spu_restart_show(void)   /* [PMPROG]: where the host frames were thrown away: program, address, link, who */
+{
+    for (int k = 0; k < 12; k++) { int b = 0; for (int i = 1; i < 256; i++) if (s_rst[i].n > s_rst[b].n) b = i; if (!s_rst[b].n) break;
+        fprintf(stderr, "[PMPROG]   thrown away: program %d at %05X, r0 %05X, place %d: %ld times\n", (int)(s_rst[b].key >> 48), (unsigned)(s_rst[b].key >> 24) & 0x3FFFF, (unsigned)s_rst[b].key & 0x3FFFF, (int)(s_rst[b].key >> 20) & 15, s_rst[b].n); s_rst[b].n = 0; }
+    for (int i = 0; i < 256; i++) s_rst[i].n = 0;
+}
+volatile long g_spu_restarts;   /* how often the host frames were thrown away ([PMPROG]) */
 void spu_restart_dispatch(spu_context* ctx)
 {
+    __atomic_fetch_add(&g_spu_restarts, 1, __ATOMIC_RELAXED);
+    { const unsigned long long key = ((unsigned long long)(uint16_t)ctx->resident_ovl << 48) | ((unsigned long long)(ctx->pc & SPU_LS_MASK) << 24) | (ctx->irq_saved ? 1u << 20 : 0) | (ctx->gpr[0]._u32[0] & SPU_LS_MASK);
+      unsigned h = (unsigned)((key * 0x9E3779B97F4A7C15ull) >> 56); for (int t = 0; t < 32; t++, h = (h + 1) & 255) { if (s_rst[h].key == key) { s_rst[h].n++; break; } if (!s_rst[h].key) { s_rst[h].key = key; s_rst[h].n = 1; break; } } }
     g_spu_trampoline_fn = 0;
     if (s_spu_halt_armed) spu_halt_jump(2);
     fprintf(stderr, "[spu] non-local return outside execution driver at 0x%05X\n", ctx->pc);
@@ -3482,6 +3493,7 @@ static int spu_smc_microstep(spu_context* ctx)
             fprintf(stderr, " %02X%02X%02X%02X", ctx->ls[a], ctx->ls[a+1], ctx->ls[a+2], ctx->ls[a+3]); }
         fprintf(stderr, "\n"); } }
     for (int steps = 0; steps < 4096; steps++) {
+        { extern void spu_prog_fill_at(spu_context*, uint32_t); spu_prog_fill_at(ctx, pc); }   /* local: instructions the job loader left out */
         uint32_t w = ((uint32_t)ctx->ls[pc] << 24) | ((uint32_t)ctx->ls[pc+1] << 16) |
                      ((uint32_t)ctx->ls[pc+2] << 8) | ctx->ls[pc+3];
         uint32_t op11 = w >> 21, op9 = w >> 23, op8 = w >> 24, op7 = w >> 25;

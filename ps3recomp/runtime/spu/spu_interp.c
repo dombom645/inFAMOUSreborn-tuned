@@ -438,6 +438,54 @@ void spu_trace_dump(uint32_t at) {
     }
 }
 
+/* local (2027-01-01): a job loader may leave the instructions of a program out of the local store, since compiled code
+ * never reads them (infamous-recomp/spu/pm_wwsjob/prog_text.h). Before the interpreter runs on such a lane, the missing
+ * part is fetched. One entry per lane (context); spu_prog_note with n = 0: the program is complete. */
+extern uint8_t* vm_base;
+uint32_t (*g_spu_prog_text)(const uint8_t* prog, const uint16_t (**out)[2]);   /* the stretches left out of a program (pieces of 128 bytes: first, end); set by the loader, for spu_jobrec.c's test */
+typedef struct { spu_context* ctx; uint32_t lsa, ea, n; const uint16_t (*out)[2]; } spu_prog_gap;
+static spu_prog_gap s_prog_gap[64]; static volatile int s_prog_gap_n;
+static SPU_THREAD_LOCAL spu_prog_gap* t_prog_gap;
+static __attribute__((noinline)) spu_prog_gap* spu_prog_find(spu_context* ctx, int add)
+{
+    static volatile char lk;
+    const int n0 = __atomic_load_n(&s_prog_gap_n, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n0; i++) if (s_prog_gap[i].ctx == ctx) return &s_prog_gap[i];
+    if (!add) return NULL;
+    while (__atomic_test_and_set(&lk, __ATOMIC_ACQUIRE)) ;
+    spu_prog_gap* g = NULL; const int n = s_prog_gap_n;
+    if (n < 64) { g = &s_prog_gap[n]; g->ctx = ctx; g->n = 0; __atomic_store_n(&s_prog_gap_n, n + 1, __ATOMIC_RELEASE); }
+    __atomic_clear(&lk, __ATOMIC_RELEASE);
+    return g;
+}
+int spu_prog_note(spu_context* ctx, uint32_t lsa, uint32_t ea, const uint16_t (*out)[2], uint32_t n)   /* 0 = cannot be remembered: copy it whole; 2 = the same program was the last one loaded here */
+{
+    spu_prog_gap* g = t_prog_gap;
+    if (__builtin_expect(!g || g->ctx != ctx, 0)) { g = spu_prog_find(ctx, n != 0); if (!g) return 0; t_prog_gap = g; }
+    const int again = n && g->n && g->ea == ea && g->lsa == lsa && g->out == out;
+    g->lsa = lsa; g->ea = ea; g->out = out; g->n = n;
+    return 1 + again;
+}
+static __attribute__((noinline, cold)) void spu_prog_fill_now(spu_prog_gap* g, uint32_t pc)
+{
+    static volatile long said; const long k = __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED);
+    if (k < 20) fprintf(stderr, "[PMPROG] the interpreter starts at %05X (program overlay %d): its instructions are fetched now\n", (unsigned)pc, (int)g->ctx->resident_ovl);
+    for (uint32_t i = 0; i < g->n; i++) { const uint32_t a = 128u * g->out[i][0], b = 128u * g->out[i][1]; memcpy(g->ctx->ls + g->lsa + a, vm_base + g->ea + a, b - a); }
+    g->n = 0;
+}
+void spu_prog_fill(spu_context* ctx, uint32_t pc)
+{
+    spu_prog_gap* g = t_prog_gap;
+    if (!g || g->ctx != ctx) g = spu_prog_find(ctx, 0);
+    if (g && g->n) spu_prog_fill_now(g, pc);
+}
+void spu_prog_fill_at(spu_context* ctx, uint32_t pc)   /* only if pc is in the missing part */
+{
+    spu_prog_gap* g = t_prog_gap;
+    if (!g || g->ctx != ctx) g = spu_prog_find(ctx, 0);
+    if (g && g->n) { const uint32_t o = pc - g->lsa; for (uint32_t i = 0; i < g->n; i++) if (o >= 128u * g->out[i][0] && o < 128u * g->out[i][1]) { spu_prog_fill_now(g, pc); return; } }
+}
+
 uint32_t spu_interp_run(spu_context* ctx, uint32_t start_lsa) {
     return spu_interp_run_until(ctx, start_lsa, 0);
 }
@@ -475,6 +523,7 @@ static void spu_interp_diff(spu_context* ctx, uint32_t start_lsa, uint32_t stop_
 static volatile long s_diff_left = -1;
 /* v96a [LANEPROF]: interpreter time inside policy-module runs. */
 uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t stop_lsa) {
+    spu_prog_fill(ctx, start_lsa);
     uint64_t t0 = spu_lp_begin();
     uint32_t r;
     int fast = spu_interp_fast_ok() && !(g_ab_mask & 1);

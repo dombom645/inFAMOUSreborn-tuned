@@ -11,8 +11,10 @@
  * below is one SPU float op. The SPU has no Inf or NaN; the lift clamps each operand, here only values that can
  * carry such a pattern are clamped (raw floats from memory or registers, and the 1/x and 1/sqrt estimates): under
  * the SPU float mode (round toward zero, FTZ, DAZ) an op on finite operands never overflows to Inf.
- * Not handled (returns 0, nothing changed, the lifted loop runs): emitters with force fields (+0x322) or the fade
- * texture (+0x7C), and unaligned or overlapping buffers.
+ * Forces (+0x322; 2027-01-01): a steady push for the whole emitter (r99), then up to four spheres (list at r90: how many, a
+ * sort for each, 32 bytes for each from +8: centre, push, reach), whose push fades out towards their edge (0x5A10).
+ * Not handled (returns 0, nothing changed, the lifted loop runs): other sorts of fields (planes to bounce off, 0x4030, among
+ * them), the fade texture (+0x7C), and unaligned or overlapping buffers.
  */
 #pragma once
 #include <immintrin.h>
@@ -243,7 +245,23 @@ static int d466_particles(spu_context* ctx)
         || !d4_apart(pool, bytes, sp - 0x800, 0xC80) || !d4_apart(vat, bytes, sp - 0x800, 0xC80)
         || !d4_apart(pool, bytes, 0x4000, 0x6460) || !d4_apart(vat, bytes, 0x4000, 0x6460)) return 0;
     const uint8_t* const E = ls + ea;
-    if (E[0x322] || E[0x7C]) return 0;
+    if (E[0x7C]) return 0;
+    struct { __m128 at, push; float reach, inv; } field[4]; uint32_t fields = 0; __m128 steady = _mm_setzero_ps();
+    const int forces = E[0x322] != 0;
+    if (forces) {
+        const uint32_t W = g[90]._u32[0];
+        if ((W & 15) || W > SPU_LS_SIZE - 0x100 || !d4_apart(pool, bytes, W, 0x90) || !d4_apart(vat, bytes, W, 0x90)) return 0;
+        const uint32_t many = d4_r32(ls + W); if (many > 4) return 0;
+        for (uint32_t i = 0; i < many; i++) {
+            const uint32_t sort = ls[W + 4 + i]; const uint8_t* const r = ls + W + 8 + 32 * i;
+            if (sort > 3) continue;
+            if (!sort || d4_r32(ls + 0x5A7C + 4 * sort) != 0x5B60) return 0;
+            const __m128 at = d4_finq(d4_rq(r)), push = d4_finq(d4_rq(r + 12)); const float reach = d4_rf(r + 24);
+            field[fields].at = _mm_shuffle_ps(at, at, 0xA4); field[fields].push = _mm_shuffle_ps(push, push, 0xA4);
+            field[fields].reach = reach; field[fields++].inv = d4_rcp(reach);
+        }
+        steady = d4_finq(spu__vi(g[99]));
+    }
     /* the 0.7071 (sphere around a quad) the job keeps in a static, set on first use */
     float diag = d4_f(0x3F3504F3u);
     const int diag_set = ls[0xA440] != 0;
@@ -286,9 +304,17 @@ static int d466_particles(spu_context* ctx)
         uint8_t* const O = ls + pool + n++ * 32;
         const __m128i q0 = _mm_loadu_si128((const __m128i*)P), q1 = _mm_loadu_si128((const __m128i*)(P + 16));
         const __m128 lv = d4_h2f3(P + 18);
-        const __m128 v = _mm_add_ps(_mm_fmadd_ps(m2, _mm_shuffle_ps(lv, lv, 0xAA), _mm_fmadd_ps(m1, _mm_shuffle_ps(lv, lv, 0x55),
+        __m128 v = _mm_add_ps(_mm_fmadd_ps(m2, _mm_shuffle_ps(lv, lv, 0xAA), _mm_fmadd_ps(m1, _mm_shuffle_ps(lv, lv, 0x55),
                                     _mm_mul_ps(m0, _mm_shuffle_ps(lv, lv, 0x00)))), m3);
-        const __m128 pos = _mm_fmadd_ps(v, dtv, d4_finq(_mm_shuffle_epi8(q0, D4_BSWAP)));   /* lane 3 unused */
+        const __m128 was = d4_finq(_mm_shuffle_epi8(q0, D4_BSWAP));
+        if (forces) {
+            v = _mm_add_ps(v, steady);
+            for (uint32_t k = 0; k < fields; k++) {
+                const float far = d4_length(_mm_sub_ps(was, field[k].at));
+                if (field[k].reach > far) v = _mm_fmadd_ps(field[k].push, d4_sp(d4_fnms(field[k].inv, far, 1.0f)), v);
+            }
+        }
+        const __m128 pos = _mm_fmadd_ps(v, dtv, was);   /* lane 3 unused */
         const __m128i posb = _mm_shuffle_epi8(_mm_castps_si128(pos), D4_BSWAP);
         _mm_storeu_si128((__m128i*)O, _mm_blend_epi16(posb, q0, 0xC0));
         _mm_storeu_si128((__m128i*)(O + 16), q1);

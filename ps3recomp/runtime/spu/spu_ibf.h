@@ -10,6 +10,7 @@
 #ifndef SPU_IBF_H
 #define SPU_IBF_H
 #include "spu_context.h"
+extern volatile int g_lab_sw;   /* LIVE_AB (ps3emu/ps3_lab.h) */
 typedef void (*spu_ibf_fn)(spu_context*);
 SPU_GATE int g_spu_ibf = -1;
 static inline int spu_ibf_pc_ok(uint32_t pc)
@@ -33,9 +34,15 @@ extern spu_ibf_fn spu_lookup(uint32_t addr, int image_id);   /* spu_channels.c (
  * the image's cached lookup -- exactly the lean resolver's second step (the job overlay has nothing below 0x4000). */
 #define SPU_IBF_RESOLVE(ctx, t, cache, find)                                                               \
     (((t) >= 0x1000u && (t) < 0x4000u) ? spu_lookup((t), (ctx)->image_id) : find((t), &(cache)))
+/* The target may be the RETURN address: `r32 = selb(loop_head, r0, done); bi r32` (the music program's 0xCE00 and
+ * others). The address after a call is often a function entry too, so the shortcut "called" the rest of the caller
+ * from inside the call; its bracket never closed, the job's own return then missed every bracket and
+ * spu_restart_dispatch threw the host frames away -- the handwritten job dispatcher's among them, and the rest of
+ * that run went through the translated one. r0 = return: leave it to the bracket, as without the shortcut.
+ * (LIVE_AB sw:4096 = as it was) */
 #define SPU_IBF_SITE(ctx, n, selfpc, selffn, cache, find)                                                   \
     { const uint32_t _ibt = (ctx)->gpr[n]._u32[0] & SPU_LS_MASK;                                            \
-      if (SPU_IBF_COND(ctx)) {                                                                              \
+      if ((_ibt != ((ctx)->gpr[0]._u32[0] & SPU_LS_MASK) || __builtin_expect(g_lab_sw & 4096, 0)) && SPU_IBF_COND(ctx)) {   \
           if (_ibt == (selfpc)) { (ctx)->pc = _ibt; spu_tlc((ctx), (void*)(selffn)); goto spu_ibf_top; }    \
           { spu_ibf_fn _ibf = SPU_IBF_RESOLVE(ctx, _ibt, cache, find);                                      \
             if (_ibf) { (ctx)->pc = _ibt; spu_tlc((ctx), (void*)_ibf); SPU_IBF_TAIL(ctx, _ibf); } }         \
@@ -53,8 +60,11 @@ extern spu_ibf_fn spu_lookup(uint32_t addr, int image_id);   /* spu_channels.c (
           (ctx)->pc = (selfpc); spu_tlc((ctx), (void*)(selffn)); goto spu_ibf_top; } }
 /* v178: indirect CALL (bisl): the lifter's bracket is "ctx->pc = target; host_depth++; spu_indirect_branch(ctx);
  * spu_drain_call(ctx, link); ..." -- call the resolved entry directly instead of the full resolver. */
+/* `bisl r0, rN` with rN = selb(next instruction, function, condition): "call it or not" (the animation job's 0x792C). A call of the next
+ * instruction never comes back: the rest of the job ran inside it, one deeper each time, and its return found no open bracket (see
+ * SPU_IBF_SITE). Target = link: no call, go on. */
 #define SPU_IBF_CALL(ctx, cache, find)                                                                     \
-    { const uint32_t _ibt = (ctx)->pc & SPU_LS_MASK; spu_ibf_fn _ibf = 0;                                   \
+    { const uint32_t _ibt = (ctx)->pc & SPU_LS_MASK; spu_ibf_fn _ibf = 0; if (_ibt != ((ctx)->gpr[0]._u32[0] & SPU_LS_MASK) || __builtin_expect(g_lab_sw & 4096, 0)) {   \
       if (SPU_IBF_COND(ctx)) _ibf = SPU_IBF_RESOLVE(ctx, _ibt, cache, find);                                \
-      if (_ibf) { (ctx)->pc = _ibt; spu_tlc((ctx), (void*)_ibf); _ibf(ctx); } else spu_indirect_branch(ctx); }
+      if (_ibf) { (ctx)->pc = _ibt; spu_tlc((ctx), (void*)_ibf); _ibf(ctx); } else spu_indirect_branch(ctx); } }
 #endif

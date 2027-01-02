@@ -27,6 +27,13 @@ launcher to get it. If not, install test version 5.5 first and then update.
 - **Graphics presets** from Minimum to Maximum.
 - **More speed** where the CPU is the limit: about 10 to 15% in two places on the test PC, compared with test version 5.5. In the
   middle of the Warren, with the most detail, it went from about 185 to 210 fps (1080p, no limit, camera turning).
+- **Much more speed on CPUs with few cores.** The busiest jobs of the SPU code copy less, some more of them are written by hand, and
+  the main thread sleeps while it waits instead of taking time from the others. With the test PC cut down
+  to 4 cores and 4 threads, the Warren went from about 107 to 126 fps and the plaza at the start from about 139 to 175 fps, with fewer
+  short drops (compared with the version before this update; 1080p, no limit, camera turning). With all 8 cores it is about the same.
+- **Ultra**, a fourth step of Shadow Quality with twice the resolution of Very High. It needs about 400 MB more graphics memory and
+  costs graphics card time. The presets do not use it.
+- When somebody speaks to you during a TV broadcast in the corner, its subtitles move above those of the story.
 - **More European discs:** the setup also takes the Polish (`BCES00591`) and the Russian (`BCES00609`) disc. That needs a newer
   setup than the **inFamous.exe** of test version 5.5: install [without the window](#install) until there is a new release.
 - While its window is minimized or another window is in front, the game runs on at 30 fps, so that it takes less from the PC. It is
@@ -42,6 +49,7 @@ Fixed since test version 5.5:
 - Cole flying through the air at an extreme speed could crash the game.
 - In heavy fights the game could crash when it read old drawing commands, or leave out part of a picture when one of its jobs
   was late. [AletheiaXeno](https://github.com/AletheiaXeno) found the cause.
+- With a higher Shadow Distance, shadows from about 9 metres on were much coarser than the setting promised.
 
 **Speed**
 - **Much higher frame rates.** On the test PC (8-core CPU, RTX 4060 Ti, 1080p) the busy plaza at the start went from 38.5 fps

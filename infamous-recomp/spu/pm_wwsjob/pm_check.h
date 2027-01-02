@@ -8,7 +8,7 @@
 #ifndef PM_CHECK_H
 #define PM_CHECK_H
 #include <stddef.h>
-static int s_pm_check; static volatile long s_pmc_n, s_pmc_bad, s_pmc_done;
+static volatile long s_pmc_n, s_pmc_bad, s_pmc_done;
 void pm_wwsjob_rc_spu_func_00002DB8(spu_context* ctx);
 
 #define PM_CTX_A offsetof(spu_context, ls_store)

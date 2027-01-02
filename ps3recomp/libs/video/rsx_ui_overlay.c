@@ -680,7 +680,7 @@ static MItem s_mi[] = {
     /* local: sets the rows in s_pre below together; not stored, worked out from them (preset_now) */
     { "PRESET",          "Preset",             0, 7, { "minimum", "low", "ps3", "medium", "high", "veryhigh", "maximum", "custom" }, { "Minimum", "Low", "Default (PS3)", "Medium", "High", "Very High", "Maximum", "Custom" } },
     { "SHADOWS",         "Shadows",            0, 2, { "1", "0" }, { "On", "Off" } },
-    { "SHADOW_RES",      "Shadow Quality",     0, 3, { "1024", "2048", "4096" }, { "Original", "High", "Very High" } },
+    { "SHADOW_RES",      "Shadow Quality",     0, 4, { "1024", "2048", "4096", "8192" }, { "Original", "High", "Very High", "Ultra" } },
     { "SHADOW_DIST",     "Shadow Distance",    0, 4, { "1", "1.5", "2", "3" }, { "Original", "1.5x", "2x", "3x" } },
     { "DIST_BLUR",       "Distance Blur",      0, 3, { "game", "nohaze", "off" }, { "Original", "No Haze", "Off" } },
     { "TEX_ANISO",       "Texture Filtering",  0, 5, { "-1", "0", "4", "8", "16" }, { "Game Default", "Bilinear", "4x Anisotropic", "8x Anisotropic", "16x Anisotropic" } },
@@ -1792,7 +1792,7 @@ void uiov_render(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, D3D12_CPU_DES
             s_last_draw_ms = GetTickCount64();
             s_vbi = (s_vbi + 1) % UIOV_FRAMES;
             s_v = s_vbmap[s_vbi]; s_nv = 0;
-            tv_build();
+            tv_build(); tv_line_build();
             skip_build();
             if (s_tr_open) build_trainer();
             else if (s_menu_open) build_menu();

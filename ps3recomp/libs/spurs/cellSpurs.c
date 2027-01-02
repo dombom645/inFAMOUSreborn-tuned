@@ -2315,6 +2315,43 @@ static inline void taskwait_event_signal(u32 wid)
     InterlockedIncrement(&s_tw_event_gen[wid]);
     WakeByAddressAll((PVOID)&s_tw_event_gen[wid]);
 }
+/* SIGNOFF_WAIT: when a job list is done, the game (0041DC00) asks GetWorkloadInfo in a closed loop until readyCount and contention are 0
+ * (no SPU left in the list). On the PS3 the main thread had its core to itself; on a PC with few cores it kept the last lane off the CPU
+ * (4 cores, 4 threads: 3.2 ms of CPU per frame, with 8 threads 0.35). Here: look for SIGNOFF_SPIN_US, then sleep until the workload's
+ * kernel pass ends (1 ms at most, then the game looks again). Unset = where the lean mode is on; 0 = off, 1 = always.
+ * The live test switch sw: bit 0x20 turns this and the sleeping 1-us poll (ps3_taskwait_poll) off. */
+static volatile LONG s_so_gen[16], s_so_wait[16];
+static volatile LONG64 s_sow_lost, s_sow_n, s_sow_blk, s_sow_us, s_sow_tmo, s_tw1_blk, s_tw1_tmo;
+static struct v242a_sw s_signoff_wait = { "SIGNOFF_WAIT", -2, -1 };
+static int signoff_spin_us(void)
+{
+    static int us = -2;
+    if (__builtin_expect(us == -2, 0)) { const char* e = getenv("SIGNOFF_SPIN_US"); us = (e && *e) ? atoi(e) : -1; }
+    return us >= 0 ? us : v242a_ncpu_cached() <= 4 ? 3 : v242a_ncpu_cached() <= 8 ? 10 : 30;
+}
+static inline void signoff_signal(u32 wid)   /* after contention went to 0 */
+{
+    if (wid >= 16) return;
+    MemoryBarrier();   /* the counter's store before the look at the waiters (they register first, then look at the counter) */
+    if (s_so_wait[wid] > 0) { InterlockedIncrement(&s_so_gen[wid]); WakeByAddressAll((PVOID)&s_so_gen[wid]); }
+}
+static void signoff_wait(u32 se, u32 wid)
+{
+    const volatile u8* const rdy = vm_base + se + SPURS_WKL_READY1 + wid; const volatile u8* const con = vm_base + se + SPURS_WKL_CURCONT + wid;
+    if (wid >= 16 || (!*rdy && !*con) || (g_lab_sw & 0x20) || !v242a_feat(&s_signoff_wait, -1)) return;
+    const long long t0 = tw_now_us(); const int spin = signoff_spin_us(); long long t = t0; int tmo = 0;
+    InterlockedIncrement64(&s_sow_n);
+    while (t - t0 < spin) { for (int i = 0; i < 8; i++) YieldProcessor(); if (!*rdy && !*con) return; t = tw_now_us(); }
+    InterlockedIncrement(&s_so_wait[wid]); InterlockedIncrement64(&s_sow_blk);
+    for (;;) {
+        LONG g = s_so_gen[wid]; MemoryBarrier();
+        if ((!*rdy && !*con) || t - t0 > 2000) break;
+        if (!WaitOnAddress((volatile VOID*)&s_so_gen[wid], &g, sizeof g, 1)) { tmo = 1; if (!*rdy && !*con) InterlockedIncrement64(&s_sow_lost); }
+        t = tw_now_us();
+    }
+    InterlockedDecrement(&s_so_wait[wid]);
+    InterlockedExchangeAdd64(&s_sow_us, tw_now_us() - t0); if (tmo) InterlockedIncrement64(&s_sow_tmo);
+}
 static inline void v242a_twsig(u32 wid)   /* v242A V242A_TWSIG: mid-quantum wake of a blocked PPU waiter */
 {
     if (wid < 16 && g_tw_wid_n[wid] > 0 && v242a_feat(&s_v242a_twsig, -1)) taskwait_event_signal(wid);   /* default auto (b943: +10 % fps at 4 CPUs) */
@@ -3772,6 +3809,16 @@ static void fr_start(void)
 }
 static SPU_PM_TLS unsigned t_tw_k;   /* v132: rescans in the open wait */
 static SPU_PM_TLS int t_tw_bw = -1;   /* v132 ABX 0x04: wid counted in g_tw_wid_n by this wait */
+/* 003F3B24 waits for the physics list it has handed out completely: it asks up to a million times in a row whether the list is done
+ * (003F3890 -> 0041D3E0 -> GetWorkloadInfo), 60 ms of every second in a street fight on 4 cores. The same sleep as above; only for
+ * that loop, its one look elsewhere must not wait. The two return addresses are in the callers' stack frames. sw: 0x200000 = off. */
+static int signoff_listloop(void)
+{
+    const u32 sp = (u32)g_active_ctx->gpr[1];
+    return !(g_lab_sw & 0x200000) && vm_read32(sp + 0x194) == PGM(0x3F38CCu) && vm_read32(vm_read32(sp + 4) + 0x94) == PGM(0x3F3BACu);
+}
+int ps3_lean_sleep(void) { return !(g_lab_sw & 0x200000) && v242a_feat(&s_signoff_wait, -1); }   /* cellGcmSys.c */
+static SPU_PM_TLS LONG t_tw_gen; static SPU_PM_TLS unsigned t_tw1_k;   /* ps3_taskwait_poll */
 static SPU_PM_TLS int t_tw_event_wid = -1;   /* v226: exact generation this waiter may sleep on */
 static SPU_PM_TLS unsigned t_tw_adapt_scans, t_tw_adapt_pauses;
 /* v202 BJDIAG=1: what the main thread waits on in the unmatched (w16) waits -- BatchJobList (wid 2) structure and
@@ -4187,7 +4234,7 @@ void ps3_taskwait_begin(void)
     fr_start();   /* v113 */
     t_tw_t0 = tw_now_us();
     g_spurs_tw_open_us = t_tw_t0;
-    t_tw_marked = 0; t_tw_k = 0; t_tw_adapt_scans = t_tw_adapt_pauses = 0;
+    t_tw_marked = 0; t_tw_k = t_tw1_k = 0; t_tw_adapt_scans = t_tw_adapt_pauses = 0;
     t_tw_wid = spu_laneprof_on() ? tw_wid_of_wait() : -1;   /* v97f [TWCUR] */
     if (s_w16p_mode != 0) w16p_begin(t_tw_wid >= 0 ? t_tw_wid : tw_wid_of_wait());   /* v241A W16PROF */
     if (t_tw_wid >= 0) {   /* v241A [TWSPLIT] */
@@ -4240,6 +4287,20 @@ void ps3_taskwait_late(void)
     if ((InterlockedIncrement(&s_late_pokes) & 0x3FF) == 0)
         fprintf(stderr, "[LATE] %ld long w0 waits, %ld lane wake-ups\n", s_late_waits, s_late_pokes);
 }
+/* The generation as it was BEFORE the game's last look at its jobs: a wake between that look and the wait below is not lost (it cost up to
+ * the 1 ms limit; 30 times a second with 4 threads). */
+static inline LONG tw_event_before(void) { return (g_lab_sw & 0x20) ? s_tw_event_gen[t_tw_event_wid] : t_tw_gen; }
+/* usleep(1) between two looks at a job (002CFFE0): where the other job waits sleep (lean), this one does too. 1 = slept, or something changed */
+int ps3_taskwait_poll(void)
+{
+    if (t_tw_event_wid < 0 || (g_lab_sw & 0x20)) return 0;
+    volatile LONG* const g = &s_tw_event_gen[t_tw_event_wid];
+    if (++t_tw1_k <= 8) { t_tw_gen = *g; return 0; }
+    LONG before = t_tw_gen; if (!v242a_feat(&s_signoff_wait, -1)) return 0;
+    if (*g == before) { InterlockedIncrement64(&s_tw1_blk); if (!WaitOnAddress((volatile VOID*)g, &before, sizeof before, 1)) InterlockedIncrement64(&s_tw1_tmo); }
+    t_tw_gen = *g;
+    return 1;
+}
 void ps3_taskwait_spin(void)
 {
     s_tw_spins++;
@@ -4255,14 +4316,16 @@ void ps3_taskwait_spin(void)
      * stealing issue/cache bandwidth from the SPU lane that must finish the
      * list. The hook returns to guest code after every wake and rechecks the
      * real predicate, so a spurious wake changes no guest-visible result. */
+    if (k == 64 && t_tw_event_wid >= 0) t_tw_gen = s_tw_event_gen[t_tw_event_wid];
     if (k > 64 && t_tw_event_wid >= 0) {
-        const LONG before = s_tw_event_gen[t_tw_event_wid];
+        const LONG before = tw_event_before();
         InterlockedIncrement(&s_tw_event_waits);
         if (WaitOnAddress((volatile VOID*)&s_tw_event_gen[t_tw_event_wid], &before,
                           sizeof(before), 1))
             InterlockedIncrement(&s_tw_event_wakes);
         else
             InterlockedIncrement(&s_tw_event_timeouts);
+        t_tw_gen = s_tw_event_gen[t_tw_event_wid];
     }
     /* v132 ABX 0x08 "less spinning": after ~64 rescans (~20 us) pause 16x per rescan -- the main thread (HIGHEST,
      * P-core) re-scanned the job list ~1.8M times/s, taking issue slots and cache lines from the SPU threads it waits on */
@@ -4338,6 +4401,9 @@ void ps3_taskwait_end(void)
         fprintf(stderr, "[TASKWAIT-EVENT] waits %ld, signalled wakes %ld, 1ms safety timeouts %ld (TASKWAIT_EVENT_PHASE A/B supported)\n",
                 InterlockedExchange(&s_tw_event_waits, 0), InterlockedExchange(&s_tw_event_wakes, 0),
                 InterlockedExchange(&s_tw_event_timeouts, 0));
+        fprintf(stderr, "[SIGNOFF-WAIT] %lld looks at a list still in use, %lld slept for %.1f ms in all, %lld past 1 ms (%lld of them because nobody woke it); 1-us polls slept %lld times, %lld past 1 ms (sw %X)\n",
+                InterlockedExchange64(&s_sow_n, 0), InterlockedExchange64(&s_sow_blk, 0), InterlockedExchange64(&s_sow_us, 0) / 1000.0, InterlockedExchange64(&s_sow_tmo, 0), InterlockedExchange64(&s_sow_lost, 0),
+                InterlockedExchange64(&s_tw1_blk, 0), InterlockedExchange64(&s_tw1_tmo, 0), (unsigned)g_lab_sw);
         fprintf(stderr, "[TASKWAIT-ADAPT] long waits %lld, tiered rescans %lld, extra pauses %lld (TASKWAIT_ADAPT_PHASE A/B supported)\n",
                 InterlockedExchange64(&s_tw_adapt_waits, 0), InterlockedExchange64(&s_tw_adapt_scans, 0),
                 InterlockedExchange64(&s_tw_adapt_pauses, 0));
@@ -4622,7 +4688,7 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
                 s_aud_sleep = (e && *e == '0') ? 0 : 1;
                 fprintf(stderr, "[spurs-kern] sound thread sleeps between sound blocks: %s (SPURS_AUD_SLEEP)\n", s_aud_sleep ? "yes" : "no");
             }
-            const int k_aud_sleep = k_hot && s_aud_sleep && !(g_lab_sw & 4) && kick_slot >= 0 && !k_lean_aud && !s_inst1_nap;
+            const int k_aud_sleep = k_hot && s_aud_sleep && !(g_lab_sw & 4) && kick_slot >= 0 && (!k_lean_aud || !(g_lab_sw & 0x1000000)) && !s_inst1_nap;   /* with few cores too (was: 300 us spin after every block) */
             if (k_aud_sleep) k_aud_t = s_aud_spin_t;
             if (k_aud_sleep) {   /* 10 s summary: sleeps, how they ended, work found right after a timer wake (= not announced) */
                 if (k_busy_pass && t_aud_timer) t_aud_n[2]++;
@@ -4871,6 +4937,7 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
             if (!spurs_wkl_may_run(ea, wid, arg)) {   /* v102: shut down / removed since the check above */
                 spurs_wkl_run_unlock(wid);
                 *(vm_base + ea + SPURS_WKL_CURCONT + wid) = 0;
+                signoff_signal(wid);
                 continue;
             }
             {
@@ -4957,6 +5024,7 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
             spurs_wkl_after_run(ea, wid, g_spurs_pm_polls);   /* v102: SHUTTING_DOWN -> REMOVABLE when the quantum ends */
             spurs_wkl_run_unlock(wid);   /* v97f */
             taskwait_event_signal(wid);   /* v226: progress is published; wake its exact PPU waiter */
+            signoff_signal(wid);
             /* v28b SPURS_PMTIME (default on; =0 off): host time per workload, reported
              * every 10 s by kernel thread 0 -- names the workload that serialises a
              * kernel thread (one thread at ~92% while the rest idle). */
@@ -6363,6 +6431,7 @@ s32 cellSpursGetWorkloadInfo(u64 spurs_ea, u32 wid, u64 info_ea)
         return CELL_SPURS_CORE_ERROR_NULL_POINTER;
     if (wid >= CELL_SPURS_MAX_WORKLOAD || !s_workloads[wid].in_use)
         return CELL_SPURS_CORE_ERROR_INVAL;
+    if (g_active_ctx && ((u32)g_active_ctx->lr == PGM(0x41DC40u) || (u32)g_active_ctx->lr == PGM(0x41DC64u) || ((u32)g_active_ctx->lr == PGM(0x41D424u) && signoff_listloop()))) signoff_wait((u32)spurs_ea, wid);   /* the loop in 0041DC00 */
 
     /* CellSpursWorkloadInfo is a GUEST out-buffer (cell/spurs/workload_types.h),
      * big-endian, 32-bit pointers. This used to return CELL_OK writing NOTHING,
