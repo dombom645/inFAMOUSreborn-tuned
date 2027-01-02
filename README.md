@@ -14,8 +14,6 @@
   <a href="https://github.com/dombom645/inFAMOUSreborn-tuned/issues">Report a problem</a>
 </p>
 
-![Cole on a roof above the train tracks at sunset](docs/top.jpg)
-
 The game's PowerPC (PPU) and SPU code is statically recompiled to x86-64 C/C++ with
 [ps3recomp](https://github.com/sp00nznet/ps3recomp), so it runs as a normal Windows program and not in an emulator. The port itself
 is the work of whompay and contributors. This version builds on it and is published with the developer's permission.
